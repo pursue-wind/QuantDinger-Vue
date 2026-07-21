@@ -1170,6 +1170,8 @@ export default {
       } catch (e) {
         this.marketTypes = [
           { value: 'USStock', i18nKey: 'dashboard.analysis.market.USStock' },
+          { value: 'CNStock', i18nKey: 'dashboard.analysis.market.CNStock' },
+          { value: 'HKStock', i18nKey: 'dashboard.analysis.market.HKStock' },
           { value: 'Crypto', i18nKey: 'dashboard.analysis.market.Crypto' },
           { value: 'Forex', i18nKey: 'dashboard.analysis.market.Forex' },
           { value: 'Futures', i18nKey: 'dashboard.analysis.market.Futures' }
@@ -1738,6 +1740,8 @@ export default {
     getMarketColor (market) {
       const colors = {
         'USStock': 'green',
+        'CNStock': 'blue',
+        'HKStock': 'geekblue',
         'Crypto': 'purple',
         'Forex': 'gold',
         'Futures': 'cyan'
@@ -1748,6 +1752,7 @@ export default {
       return this.$t(`dashboard.analysis.market.${market}`) || market
     },
     getCurrencySymbol (market) {
+      if (market === 'HKStock') return 'HK$'
       const dollarMarkets = ['USStock', 'Crypto', 'Forex', 'Futures']
       return dollarMarkets.includes(market) ? '$' : '¥'
     },

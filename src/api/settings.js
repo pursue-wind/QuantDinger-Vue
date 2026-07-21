@@ -46,11 +46,12 @@ export function testConnection (service, params = {}) {
 }
 
 /**
- * 查询 OpenRouter 账户余额
+ * 获取当前 Auth Center 用户的 ai-api 运行时状态。
+ * 后端只返回脱敏后的模型、账户与看板信息，不返回 runtime key。
  */
-export function getOpenRouterBalance () {
+export function getAiRuntimeStatus () {
   return request({
-    url: '/api/settings/openrouter-balance',
+    url: '/api/ai/runtime',
     method: 'get'
   })
 }

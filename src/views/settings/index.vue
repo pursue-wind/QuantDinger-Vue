@@ -110,6 +110,7 @@
                       <a-input
                         v-decorator="[entry.item.key, { initialValue: getFieldValue(entry.groupKey, entry.item.key) }]"
                         :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : ''"
+                        :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
                         allowClear
                       />
                     </template>
@@ -119,6 +120,7 @@
                           v-decorator="[entry.item.key, { initialValue: getFieldValue(entry.groupKey, entry.item.key) }]"
                           :type="passwordVisible[entry.item.key] ? 'text' : 'password'"
                           :placeholder="$t('settings.inputApiKey')"
+                          :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
                           allowClear
                         >
                           <a-icon
@@ -134,18 +136,21 @@
                       <a-input-number
                         v-decorator="[entry.item.key, { initialValue: getNumberValue(entry.groupKey, entry.item.key, entry.item.default) }]"
                         :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : ''"
+                        :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
                         style="width: 100%"
                       />
                     </template>
                     <template v-else-if="entry.item.type === 'boolean'">
                       <a-switch
                         v-decorator="[entry.item.key, { valuePropName: 'checked', initialValue: getBoolValue(entry.groupKey, entry.item.key, entry.item.default) }]"
+                        :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
                       />
                     </template>
                     <template v-else-if="entry.item.type === 'select'">
                       <a-select
-                        v-decorator="[entry.item.key, { initialValue: getFieldValue(entry.groupKey, entry.item.key) || entry.item.default }]"
+                        v-decorator="[entry.item.key, { initialValue: getSelectInitialValue(entry.groupKey, entry.item) }]"
                         :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : $t('settings.pleaseSelect')"
+                        :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
                       >
                         <a-select-option
                           v-for="opt in getSelectOptions(entry.item)"
@@ -156,7 +161,7 @@
                         </a-select-option>
                       </a-select>
                     </template>
-                    <div class="field-default" v-if="entry.item.default && entry.item.type !== 'boolean' && entry.item.type !== 'password'">
+                    <div class="field-default" v-if="shouldShowFieldDefault(entry.groupKey, entry.item)">
                       {{ $t('settings.default') }}: {{ entry.item.default }}
                     </div>
                   </a-form-item>
@@ -174,67 +179,85 @@
               </h3>
             </div>
 
-            <!-- AI 组特殊：显示 OpenRouter 余额查询卡片 -->
-            <div v-if="activeGroupKey === 'ai' && currentLlmProvider === 'openrouter'" class="openrouter-balance-card">
-              <a-card size="small" :bordered="false">
-                <div class="balance-header">
-                  <span class="balance-title">
-                    <a-icon type="wallet" style="margin-right: 6px;" />
-                    {{ $t('settings.openrouterBalance') || 'OpenRouter 账户余额' }}
-                  </span>
-                  <a-button size="small" type="primary" ghost :loading="balanceLoading" @click="queryOpenRouterBalance">
-                    <a-icon type="sync" />
-                    {{ $t('settings.queryBalance') || '查询余额' }}
-                  </a-button>
-                </div>
-                <div v-if="openrouterBalance" class="balance-info">
-                  <a-row :gutter="16">
-                    <a-col :span="8">
+            <a-form :form="form" layout="vertical" class="settings-form">
+              <div v-if="activeGroupKey === 'ai'" class="ai-settings-panel">
+                <div class="ai-runtime-panel">
+                  <div class="ai-runtime-header">
+                    <div>
+                      <h4>
+                        <a-icon type="api" />
+                        {{ tOr('settings.aiApi.title', 'ai-api runtime') }}
+                      </h4>
+                      <p>{{ tOr('settings.aiApi.subtitle', 'Auth Center user identity resolves the ai-api runtime on the server.') }}</p>
+                    </div>
+                    <div class="ai-runtime-actions">
+                      <a-tag :color="isAiApiProvider ? 'green' : 'orange'">
+                        {{ currentLlmProviderLabel }}
+                      </a-tag>
+                      <a-button size="small" ghost type="primary" :loading="aiRuntimeLoading" @click="loadAiRuntimeStatus">
+                        <a-icon type="sync" />
+                        {{ tOr('settings.aiApi.refreshRuntime', 'Refresh') }}
+                      </a-button>
+                    </div>
+                  </div>
+                  <a-row :gutter="[16, 16]" class="ai-runtime-metrics">
+                    <a-col :xs="24" :sm="12" :md="6">
                       <a-statistic
-                        :title="$t('settings.balanceUsage') || '已使用'"
-                        :value="openrouterBalance.usage"
-                        prefix="$"
-                        :precision="4"
-                        :value-style="{ color: '#cf1322' }"
+                        :title="tOr('settings.aiApi.authCenter', 'Auth Center')"
+                        :value="aiAuthCenterStatusLabel"
                       />
                     </a-col>
-                    <a-col :span="8">
+                    <a-col :xs="24" :sm="12" :md="6">
                       <a-statistic
-                        :title="$t('settings.balanceRemaining') || '剩余额度'"
-                        :value="openrouterBalance.limit_remaining !== null ? openrouterBalance.limit_remaining : '∞'"
-                        :prefix="openrouterBalance.limit_remaining !== null ? '$' : ''"
-                        :precision="openrouterBalance.limit_remaining !== null ? 4 : 0"
-                        :value-style="{ color: openrouterBalance.limit_remaining !== null && openrouterBalance.limit_remaining < 1 ? '#cf1322' : '#3f8600' }"
+                        :title="tOr('settings.aiApi.runtime', 'Runtime')"
+                        :value="aiRuntimeStatusLabel"
+                        :value-style="{ color: aiRuntimeStatusColor === 'green' ? '#237804' : '#d46b08' }"
                       />
                     </a-col>
-                    <a-col :span="8">
+                    <a-col :xs="24" :sm="12" :md="6">
                       <a-statistic
-                        :title="$t('settings.balanceLimit') || '总限额'"
-                        :value="openrouterBalance.limit !== null ? openrouterBalance.limit : '∞'"
-                        :prefix="openrouterBalance.limit !== null ? '$' : ''"
-                        :precision="openrouterBalance.limit !== null ? 2 : 0"
+                        :title="tOr('settings.aiApi.defaultModel', 'Default model')"
+                        :value="aiRuntimeDefaultModel"
+                      />
+                    </a-col>
+                    <a-col :xs="24" :sm="12" :md="6">
+                      <a-statistic
+                        :title="tOr('settings.aiApi.availableModels', 'Models')"
+                        :value="aiRuntimeModelList.length"
                       />
                     </a-col>
                   </a-row>
-                  <div v-if="openrouterBalance.is_free_tier" class="free-tier-badge">
-                    <a-tag color="blue">{{ $t('settings.freeTier') }}</a-tag>
+                  <div v-if="aiRuntimeModelList.length" class="ai-model-list">
+                    <span>{{ tOr('settings.aiApi.availableModels', 'Models') }}</span>
+                    <a-tag
+                      v-for="model in aiRuntimeModelList.slice(0, 6)"
+                      :key="model"
+                      color="blue"
+                    >
+                      {{ model }}
+                    </a-tag>
+                    <a-tag v-if="aiRuntimeModelList.length > 6">
+                      +{{ aiRuntimeModelList.length - 6 }}
+                    </a-tag>
                   </div>
                 </div>
-                <div v-else class="balance-empty">
-                  <a-icon type="info-circle" style="margin-right: 6px;" />
-                  {{ $t('settings.balanceNotQueried') || '点击"查询余额"获取账户信息' }}
-                </div>
-              </a-card>
-            </div>
 
-            <a-form :form="form" layout="vertical" class="settings-form">
-              <div v-if="activeGroupKey === 'ai'" class="ai-settings-panel">
                 <a-alert
+                  v-if="!isAiApiProvider"
                   class="ai-provider-alert"
-                  type="info"
+                  type="warning"
                   show-icon
-                  :message="aiProviderAlertTitle"
-                  :description="aiProviderAlertDesc"
+                  :message="tOr('settings.aiApi.providerMismatchTitle', 'LLM provider is not ai-api')"
+                  :description="tOr('settings.aiApi.providerMismatchDesc', 'QuantDinger should use ai-api so Auth Center can resolve per-user runtime access.')"
+                />
+
+                <a-alert
+                  v-if="aiRuntimeError"
+                  class="ai-provider-alert"
+                  type="warning"
+                  show-icon
+                  :message="tOr('settings.aiApi.runtimeErrorTitle', 'ai-api runtime check failed')"
+                  :description="aiRuntimeError"
                 />
 
                 <section
@@ -258,8 +281,8 @@
                       :key="item.key"
                       :xs="24"
                       :sm="24"
-                      :md="item.key === 'LLM_PROVIDER' ? 24 : 12"
-                      :lg="item.key === 'LLM_PROVIDER' ? 24 : 12"
+                      :md="getAiItemColSpan(item)"
+                      :lg="getAiItemColSpan(item)"
                     >
                       <a-form-item>
                         <template slot="label">
@@ -288,6 +311,7 @@
                           <a-input
                             v-decorator="[item.key, { initialValue: getFieldValue(activeGroupKey, item.key) }]"
                             :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : ''"
+                            :disabled="isAiRuntimeReadOnly(item)"
                             allowClear
                           />
                         </template>
@@ -297,6 +321,7 @@
                               v-decorator="[item.key, { initialValue: getFieldValue(activeGroupKey, item.key) }]"
                               :type="passwordVisible[item.key] ? 'text' : 'password'"
                               :placeholder="$t('settings.inputApiKey')"
+                              :disabled="isAiRuntimeReadOnly(item)"
                               allowClear
                             >
                               <a-icon
@@ -312,18 +337,21 @@
                           <a-input-number
                             v-decorator="[item.key, { initialValue: getNumberValue(activeGroupKey, item.key, item.default) }]"
                             :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : ''"
+                            :disabled="isAiRuntimeReadOnly(item)"
                             style="width: 100%"
                           />
                         </template>
                         <template v-else-if="item.type === 'boolean'">
                           <a-switch
                             v-decorator="[item.key, { valuePropName: 'checked', initialValue: getBoolValue(activeGroupKey, item.key, item.default) }]"
+                            :disabled="isAiRuntimeReadOnly(item)"
                           />
                         </template>
                         <template v-else-if="item.type === 'select'">
                           <a-select
-                            v-decorator="[item.key, { initialValue: getFieldValue(activeGroupKey, item.key) || item.default }]"
+                            v-decorator="[item.key, { initialValue: getSelectInitialValue(activeGroupKey, item) }]"
                             :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : $t('settings.pleaseSelect')"
+                            :disabled="isAiRuntimeReadOnly(item)"
                             @change="onSelectFieldChange(item, $event)"
                           >
                             <a-select-option
@@ -335,7 +363,7 @@
                             </a-select-option>
                           </a-select>
                         </template>
-                        <div class="field-default" v-if="item.default && item.type !== 'boolean' && item.type !== 'password'">
+                        <div class="field-default" v-if="shouldShowFieldDefault(activeGroupKey, item)">
                           {{ $t('settings.default') }}: {{ item.default }}
                         </div>
                       </a-form-item>
@@ -414,7 +442,7 @@
                     </template>
                     <template v-else-if="item.type === 'select'">
                       <a-select
-                        v-decorator="[item.key, { initialValue: getFieldValue(activeGroupKey, item.key) || item.default }]"
+                        v-decorator="[item.key, { initialValue: getSelectInitialValue(activeGroupKey, item) }]"
                         :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : $t('settings.pleaseSelect')"
                       >
                         <a-select-option
@@ -426,7 +454,7 @@
                         </a-select-option>
                       </a-select>
                     </template>
-                    <div class="field-default" v-if="item.default && item.type !== 'boolean' && item.type !== 'password'">
+                    <div class="field-default" v-if="shouldShowFieldDefault(activeGroupKey, item)">
                       {{ $t('settings.default') }}: {{ item.default }}
                     </div>
                   </a-form-item>
@@ -474,7 +502,7 @@
 </template>
 
 <script>
-import { getSettingsSchema, getSettingsValues, saveSettings, getOpenRouterBalance } from '@/api/settings'
+import { getSettingsSchema, getSettingsValues, saveSettings, getAiRuntimeStatus } from '@/api/settings'
 import { baseMixin } from '@/store/app-mixin'
 
 export default {
@@ -494,10 +522,11 @@ export default {
       searchKeyword: '',
       passwordVisible: {},
       showRestartTip: false,
-      // OpenRouter 余额
-      balanceLoading: false,
-      openrouterBalance: null,
-      selectedLlmProvider: ''
+      selectedLlmProvider: 'ai_api',
+      aiRuntimeLoading: false,
+      aiRuntimeLoaded: false,
+      aiRuntime: null,
+      aiRuntimeError: ''
     }
   },
   computed: {
@@ -531,6 +560,9 @@ export default {
       const out = []
       for (const [groupKey, group] of Object.entries(this.sortedSchema)) {
         for (const item of (group.items || [])) {
+          if (groupKey === 'ai' && !this.shouldShowAiItem(item)) {
+            continue
+          }
           const label = (this.getItemLabel(groupKey, item) || '').toLowerCase()
           const desc = (this.getItemDescription(groupKey, item) || '').toLowerCase()
           const key = (item.key || '').toLowerCase()
@@ -563,56 +595,71 @@ export default {
       return (this.currentGroup && Array.isArray(this.currentGroup.items)) ? this.currentGroup.items : []
     },
     currentLlmProvider () {
-      return this.selectedLlmProvider || this.getFieldValue('ai', 'LLM_PROVIDER') || 'openrouter'
+      return this.selectedLlmProvider || this.getFieldValue('ai', 'LLM_PROVIDER') || 'ai_api'
     },
     currentLlmProviderLabel () {
       const providerItem = this.aiItems.find(item => item.key === 'LLM_PROVIDER')
       const option = this.getSelectOptions(providerItem).find(opt => opt.value === this.currentLlmProvider)
       return option ? option.label : this.currentLlmProvider
     },
-    aiProviderAlertTitle () {
-      return this.tOr('settings.llm.currentProviderTitle', 'Current provider: {provider}')
-        .replace('{provider}', this.currentLlmProviderLabel)
+    isAiApiProvider () {
+      return this.currentLlmProvider === 'ai_api'
     },
-    aiProviderAlertDesc () {
-      return this.tOr(
-        'settings.llm.currentProviderDesc',
-        'Only the selected provider fields are shown below. Hidden provider credentials are kept unchanged when you save.'
-      )
+    aiRuntimeModelList () {
+      const models = this.aiRuntime && Array.isArray(this.aiRuntime.models) ? this.aiRuntime.models : []
+      return models.map(model => this.normalizeModelName(model)).filter(Boolean)
+    },
+    aiRuntimeDefaultModel () {
+      const runtimeDefault = this.aiRuntime && this.aiRuntime.defaultModel ? this.normalizeModelName(this.aiRuntime.defaultModel) : ''
+      return runtimeDefault || this.getFieldValue('ai', 'AI_API_MODEL') || '-'
+    },
+    aiRuntimeStatusLabel () {
+      if (this.aiRuntimeLoading) {
+        return this.tOr('settings.aiApi.runtimeChecking', 'Checking')
+      }
+      if (this.aiRuntime && this.aiRuntime.ok !== false && !this.aiRuntimeError) {
+        return this.tOr('settings.aiApi.runtimeReady', 'Ready')
+      }
+      if (this.aiRuntimeLoaded || this.aiRuntimeError) {
+        return this.tOr('settings.aiApi.runtimeUnavailable', 'Unavailable')
+      }
+      return this.tOr('settings.aiApi.runtimeNotLoaded', 'Not checked')
+    },
+    aiRuntimeStatusColor () {
+      if (this.aiRuntime && this.aiRuntime.ok !== false && !this.aiRuntimeError) return 'green'
+      if (this.aiRuntimeLoaded || this.aiRuntimeError) return 'orange'
+      return 'blue'
+    },
+    aiAuthCenterStatusLabel () {
+      return this.tOr('settings.aiApi.authCenterRequired', 'Required')
     },
     aiSections () {
-      const providerSelection = this.aiItems.filter(item => item.key === 'LLM_PROVIDER')
-      const providerItems = this.aiItems.filter(item => item.group === this.currentLlmProvider)
+      const runtimeKeys = ['LLM_PROVIDER', 'NEW_API_BASE_URL', 'AI_API_MODEL', 'AI_API_TIMEOUT']
+      const runtimeItems = this.aiItems.filter(item => runtimeKeys.includes(item.key))
       const commonItems = this.aiItems.filter(item => {
-        if (item.key === 'LLM_PROVIDER' || item.group || this.isSearchSetting(item)) return false
+        if (runtimeKeys.includes(item.key) || item.group || this.isSearchSetting(item)) return false
         return true
       })
       const searchItems = this.aiItems.filter(item => this.isSearchSetting(item))
       return [
         {
-          key: 'provider',
-          title: this.tOr('settings.llm.providerSection', 'Model provider'),
-          description: this.tOr('settings.llm.providerSectionDesc', 'Choose the LLM provider used by analysis, code generation, and strategy review.'),
-          items: providerSelection
-        },
-        {
-          key: 'activeProvider',
-          title: this.tOr('settings.llm.activeProviderSection', 'Provider credentials'),
-          description: this.tOr('settings.llm.activeProviderSectionDesc', 'Fill only the key, model, and endpoint for the selected provider.'),
+          key: 'runtime',
+          title: this.tOr('settings.aiApi.runtimeSection', 'ai-api runtime'),
+          description: this.tOr('settings.aiApi.runtimeSectionDesc', 'Server-side ai-api endpoint and optional model override.'),
           badge: this.currentLlmProviderLabel,
           badgeColor: 'geekblue',
-          items: providerItems
+          items: runtimeItems
         },
         {
           key: 'common',
-          title: this.tOr('settings.llm.commonSection', 'Common AI parameters'),
-          description: this.tOr('settings.llm.commonSectionDesc', 'Shared behavior used across providers.'),
+          title: this.tOr('settings.aiApi.behaviorSection', 'AI behavior'),
+          description: this.tOr('settings.aiApi.behaviorSectionDesc', 'Shared model behavior for analysis, code generation, and review.'),
           items: commonItems
         },
         {
           key: 'search',
-          title: this.tOr('settings.llm.searchSection', 'News and web search'),
-          description: this.tOr('settings.llm.searchSectionDesc', 'Optional search keys used to enrich AI analysis with market news.'),
+          title: this.tOr('settings.aiApi.searchSection', 'News and web search'),
+          description: this.tOr('settings.aiApi.searchSectionDesc', 'Optional search services used to enrich AI analysis.'),
           items: searchItems
         }
       ].filter(section => section.items.length > 0)
@@ -631,6 +678,9 @@ export default {
     onMenuClick ({ key }) {
       this.activeGroupKey = key
       this.searchKeyword = ''
+      if (key === 'ai' && !this.aiRuntimeLoaded) {
+        this.loadAiRuntimeStatus().catch(() => {})
+      }
     },
     tOr (key, fallback) {
       const text = this.$t(key)
@@ -642,9 +692,48 @@ export default {
         key === 'TAVILY_API_KEYS' ||
         key === 'SERPAPI_KEYS'
     },
+    shouldShowAiItem (item) {
+      if (!item || !item.key) return false
+      const runtimeKeys = ['LLM_PROVIDER', 'NEW_API_BASE_URL', 'AI_API_MODEL', 'AI_API_TIMEOUT']
+      if (runtimeKeys.includes(item.key)) return true
+      if (this.isSearchSetting(item)) return true
+      return !item.group
+    },
+    isAiRuntimeReadOnly (item) {
+      return !!item && ['LLM_PROVIDER', 'NEW_API_BASE_URL'].includes(item.key)
+    },
+    isReadOnlySetting (groupKey, item) {
+      return groupKey === 'ai' && this.isAiRuntimeReadOnly(item)
+    },
+    getAiItemColSpan (item) {
+      return item && ['LLM_PROVIDER', 'NEW_API_BASE_URL'].includes(item.key) ? 24 : 12
+    },
+    getSelectInitialValue (groupKey, item) {
+      if (groupKey === 'ai' && item && item.key === 'LLM_PROVIDER') {
+        return this.getFieldValue('ai', 'LLM_PROVIDER') || 'ai_api'
+      }
+      return item ? (this.getFieldValue(groupKey, item.key) || item.default) : ''
+    },
+    shouldShowFieldDefault (groupKey, item) {
+      if (!item || !item.default || item.type === 'boolean' || item.type === 'password') {
+        return false
+      }
+      return !(groupKey === 'ai' && item.key === 'LLM_PROVIDER')
+    },
+    normalizeModelName (model) {
+      if (model === null || model === undefined) return ''
+      if (typeof model === 'string') return model
+      if (typeof model === 'object') {
+        return String(model.id || model.name || model.model || model.value || '').trim()
+      }
+      return String(model)
+    },
     onSelectFieldChange (item, value) {
       if (item && item.key === 'LLM_PROVIDER') {
-        this.selectedLlmProvider = value || 'openrouter'
+        this.selectedLlmProvider = value || 'ai_api'
+        if (this.selectedLlmProvider === 'ai_api' && !this.aiRuntimeLoaded) {
+          this.loadAiRuntimeStatus().catch(() => {})
+        }
       }
     },
     // 兼容后端 schema options 两种格式：
@@ -685,7 +774,7 @@ export default {
 
         if (valuesRes.code === 1) {
           this.values = valuesRes.data
-          this.selectedLlmProvider = (this.values.ai && this.values.ai.LLM_PROVIDER) || 'openrouter'
+          this.selectedLlmProvider = (this.values.ai && this.values.ai.LLM_PROVIDER) || 'ai_api'
         }
 
         // After a fresh load: if no group has been picked yet (first mount)
@@ -695,6 +784,9 @@ export default {
         if (keys.length && (!this.activeGroupKey || !keys.includes(this.activeGroupKey))) {
           this.activeGroupKey = keys[0]
         }
+        if (this.activeGroupKey === 'ai') {
+          this.loadAiRuntimeStatus().catch(() => {})
+        }
       } catch (error) {
         this.$message.error(this.$t('settings.loadFailed'))
       } finally {
@@ -702,21 +794,25 @@ export default {
       }
     },
 
-    // 查询 OpenRouter 余额
-    async queryOpenRouterBalance () {
-      this.balanceLoading = true
+    async loadAiRuntimeStatus () {
+      this.aiRuntimeLoading = true
+      this.aiRuntimeError = ''
       try {
-        const res = await getOpenRouterBalance()
+        const res = await getAiRuntimeStatus()
         if (res.code === 1 && res.data) {
-          this.openrouterBalance = res.data
-          this.$message.success(this.$t('settings.balanceQuerySuccess') || '余额查询成功')
+          this.aiRuntime = res.data
+          this.aiRuntimeError = ''
         } else {
-          this.$message.error(res.msg || this.$t('settings.balanceQueryFailed') || '余额查询失败')
+          this.aiRuntime = res.data || null
+          this.aiRuntimeError = res.msg || this.tOr('settings.aiApi.runtimeError', 'Runtime status unavailable')
         }
       } catch (error) {
-        this.$message.error(this.$t('settings.balanceQueryFailed') || '余额查询失败')
+        this.aiRuntime = null
+        this.aiRuntimeError = (error && (error.backendMessage || error.message)) ||
+          this.tOr('settings.aiApi.runtimeError', 'Runtime status unavailable')
       } finally {
-        this.balanceLoading = false
+        this.aiRuntimeLoaded = true
+        this.aiRuntimeLoading = false
       }
     },
 
@@ -1084,55 +1180,79 @@ export default {
     }
   }
 
-  // OpenRouter 余额查询卡片
-  .openrouter-balance-card {
-    margin-bottom: 20px;
-
-    .ant-card {
-      background: linear-gradient(135deg, #e6f7ff 0%, #f0f5ff 100%);
-      border: 1px solid #91d5ff;
-      border-radius: 8px;
+  .ai-settings-panel {
+    .ai-runtime-panel {
+      margin-bottom: 20px;
+      padding: 18px;
+      border: 1px solid #d9ecff;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #f6fbff 0%, #f7fffe 100%);
     }
 
-    .balance-header {
+    .ai-runtime-header {
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      margin-bottom: 12px;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 16px;
 
-      .balance-title {
-        font-size: 15px;
-        font-weight: 600;
-        color: #1890ff;
+      h4 {
+        margin: 0 0 4px;
+        color: #1e3a5f;
+        font-size: 16px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      p {
+        margin: 0;
+        color: #64748b;
+        font-size: 12px;
+        line-height: 1.6;
       }
     }
 
-    .balance-info {
-      padding: 8px 0;
+    .ai-runtime-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 0 0 auto;
+    }
 
+    .ai-runtime-metrics {
       /deep/ .ant-statistic-title {
+        color: #64748b;
         font-size: 12px;
-        color: #666;
       }
 
       /deep/ .ant-statistic-content {
+        max-width: 100%;
+        color: #1e3a5f;
         font-size: 18px;
-      }
-
-      .free-tier-badge {
-        margin-top: 12px;
-        text-align: right;
+        overflow-wrap: anywhere;
+        word-break: break-word;
       }
     }
 
-    .balance-empty {
-      color: #8c8c8c;
-      font-size: 13px;
-      padding: 8px 0;
-    }
-  }
+    .ai-model-list {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+      color: #64748b;
+      font-size: 12px;
 
-  .ai-settings-panel {
+      .ant-tag {
+        max-width: 240px;
+        margin-right: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+    }
+
     .ai-provider-alert {
       margin-bottom: 20px;
       border-radius: 8px;
@@ -1350,6 +1470,35 @@ export default {
     }
 
     .ai-settings-panel {
+      .ai-runtime-panel {
+        background: #161b22;
+        border-color: rgba(88, 166, 255, 0.22);
+      }
+
+      .ai-runtime-header {
+        h4 {
+          color: #e0e6ed;
+        }
+
+        p {
+          color: #8b949e;
+        }
+      }
+
+      .ai-runtime-metrics {
+        /deep/ .ant-statistic-title {
+          color: #8b949e;
+        }
+
+        /deep/ .ant-statistic-content {
+          color: #e0e6ed;
+        }
+      }
+
+      .ai-model-list {
+        color: #8b949e;
+      }
+
       .ai-settings-section {
         background: #161b22;
         border-color: rgba(255, 255, 255, 0.08);
@@ -1468,6 +1617,17 @@ export default {
 
     .settings-detail {
       padding: 16px;
+    }
+
+    .ai-settings-panel {
+      .ai-runtime-header {
+        flex-direction: column;
+      }
+
+      .ai-runtime-actions {
+        width: 100%;
+        justify-content: space-between;
+      }
     }
 
     .settings-footer {

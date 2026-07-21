@@ -17,8 +17,33 @@
         <a-tabs v-model="activeTab" :animated="false">
           <!-- Login Tab -->
           <a-tab-pane key="login" :tab="$t('user.login.tab') || 'Login'">
+            <div v-if="authCenterEnabled" class="auth-center-panel">
+              <a-alert
+                v-if="oauthError"
+                type="error"
+                showIcon
+                style="margin-bottom: 16px;"
+                :message="oauthError"
+              />
+              <a-alert
+                type="info"
+                showIcon
+                style="margin-bottom: 20px;"
+                :message="$t('user.login.authCenterHint') || 'Sign in with the unified Auth Center for this QuantDinger instance.'"
+              />
+              <a-button
+                size="large"
+                type="primary"
+                class="submit-button"
+                block
+                @click="handleAuthCenterLogin"
+              >
+                {{ $t('user.login.authCenterButton') || 'Continue with Auth Center' }}
+              </a-button>
+            </div>
+
             <!-- Login Method Switch -->
-            <div class="login-method-switch">
+            <div v-if="legacyAuthEnabled" class="login-method-switch">
               <a
                 :class="{ active: loginMethod === 'password' }"
                 @click="loginMethod = 'password'"
@@ -32,7 +57,7 @@
 
             <!-- Password Login Form -->
             <a-form
-              v-show="loginMethod === 'password'"
+              v-show="legacyAuthEnabled && loginMethod === 'password'"
               id="formLogin"
               class="auth-form"
               ref="formLogin"
@@ -98,7 +123,7 @@
 
             <!-- Email Code Login Form -->
             <a-form
-              v-show="loginMethod === 'code'"
+              v-show="legacyAuthEnabled && loginMethod === 'code'"
               id="formCodeLogin"
               class="auth-form"
               ref="formCodeLogin"
@@ -186,7 +211,7 @@
             </a-form>
 
             <!-- OAuth Login -->
-            <div v-if="hasOAuth" class="oauth-section">
+            <div v-if="legacyAuthEnabled && hasOAuth" class="oauth-section">
               <a-divider>{{ $t('user.login.orLoginWith') || 'Or login with' }}</a-divider>
               <div class="oauth-buttons">
                 <a-button
@@ -215,7 +240,7 @@
           </a-tab-pane>
 
           <!-- Register Tab -->
-          <a-tab-pane v-if="securityConfig.registration_enabled" key="register" :tab="$t('user.register.tab') || 'Register'">
+          <a-tab-pane v-if="legacyAuthEnabled && securityConfig.registration_enabled" key="register" :tab="$t('user.register.tab') || 'Register'">
             <a-form
               id="formRegister"
               class="auth-form"
@@ -647,7 +672,9 @@ export default {
         turnstile_site_key: '',
         registration_enabled: true,
         oauth_google_enabled: false,
-        oauth_github_enabled: false
+        oauth_github_enabled: false,
+        auth_center_enabled: false,
+        auth_center_login_url: ''
       },
 
       // OAuth
@@ -710,6 +737,12 @@ export default {
     }
   },
   computed: {
+    authCenterEnabled () {
+      return this.securityConfig.auth_center_enabled === true
+    },
+    legacyAuthEnabled () {
+      return !this.authCenterEnabled
+    },
     hasOAuth () {
       return this.securityConfig.oauth_google_enabled || this.securityConfig.oauth_github_enabled
     },
@@ -747,6 +780,9 @@ export default {
         const res = await getSecurityConfig()
         if (res.code === 1 && res.data) {
           this.securityConfig = { ...this.securityConfig, ...res.data }
+          if (this.authCenterEnabled) {
+            this.activeTab = 'login'
+          }
         }
       } catch (e) {
         console.error('Failed to load security config:', e)
@@ -779,6 +815,19 @@ export default {
           this.activeTab = 'register'
         }
       }
+    },
+
+    handleAuthCenterLogin () {
+      this.legalError = false
+      if (!this.legalAgreed) {
+        this.legalError = true
+        return
+      }
+
+      const loginUrl = this.securityConfig.auth_center_login_url || '/api/auth/oauth/auth-center'
+      const redirectUrl = `${window.location.origin}${window.location.pathname}${window.location.hash || '#/user/login'}`
+      const sep = loginUrl.includes('?') ? '&' : '?'
+      window.location.assign(`${loginUrl}${sep}redirect=${encodeURIComponent(redirectUrl)}`)
     },
 
     handleOAuthCallback () {
@@ -1393,6 +1442,14 @@ export default {
   }
 
   .auth-form {
+    .submit-button {
+      padding: 0 15px;
+      font-size: 16px;
+      height: 40px;
+    }
+  }
+
+  .auth-center-panel {
     .submit-button {
       padding: 0 15px;
       font-size: 16px;

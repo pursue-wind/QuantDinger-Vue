@@ -231,13 +231,9 @@ request.interceptors.request.use(config => {
     // 兼容后端要求的 token 头
     config.headers['token'] = token
   } else {
-    // 调试：如果 token 不存在，记录日志
+    // Keep auth diagnostics non-sensitive. Never print token storage contents.
     if (config.url && config.url.includes('/api/auth/info')) {
-      const rawToken = storage.get(ACCESS_TOKEN)
       console.warn('Token missing for /api/auth/info request')
-      console.warn('Raw token from storage:', rawToken)
-      console.warn('Token type:', typeof rawToken)
-      console.warn('Token value:', rawToken)
     }
   }
 
