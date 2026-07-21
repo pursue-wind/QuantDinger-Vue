@@ -4,7 +4,7 @@
     <div class="bp-status-card" :class="connectionStateClass">
       <div class="bp-status-left">
         <div class="bp-status-icon">
-          <a-icon :type="broker.icon" :style="{ color: broker.color }" />
+          <provider-logo :provider="broker.id" :size="34" />
         </div>
         <div class="bp-status-meta">
           <div class="bp-status-name">
@@ -78,7 +78,7 @@
         <broker-positions-table :broker-id="broker.id" :is-dark-theme="isDarkTheme" />
       </a-tab-pane>
 
-      <!-- Open orders -->
+      <!-- Recent orders -->
       <a-tab-pane key="orders" :tab="$t('brokerAccounts.tabOrders')" :disabled="!isConnected">
         <broker-orders-table
           :broker-id="broker.id"
@@ -93,26 +93,24 @@
 <script>
 import AlpacaConnectForm from './forms/AlpacaConnectForm.vue'
 import IbkrConnectForm from './forms/IbkrConnectForm.vue'
-import Mt5ConnectForm from './forms/Mt5ConnectForm.vue'
 import BrokerAccountCard from './BrokerAccountCard.vue'
 import BrokerPositionsTable from './BrokerPositionsTable.vue'
 import BrokerOrdersTable from './BrokerOrdersTable.vue'
+import ProviderLogo from '@/components/ProviderLogo/ProviderLogo.vue'
 
 const FORM_BY_BROKER = {
   alpaca: 'AlpacaConnectForm',
-  ibkr: 'IbkrConnectForm',
-  mt5: 'Mt5ConnectForm'
+  ibkr: 'IbkrConnectForm'
 }
 
 const DOCS = {
   alpaca: 'https://app.alpaca.markets/paper/dashboard/overview',
-  ibkr: 'https://www.interactivebrokers.com/en/trading/tws.php',
-  mt5: 'https://www.metaquotes.net/en/metatrader5'
+  ibkr: 'https://www.interactivebrokers.com/en/trading/tws.php'
 }
 
 export default {
   name: 'BrokerPanel',
-  components: { AlpacaConnectForm, IbkrConnectForm, Mt5ConnectForm, BrokerAccountCard, BrokerPositionsTable, BrokerOrdersTable },
+  components: { AlpacaConnectForm, IbkrConnectForm, BrokerAccountCard, BrokerPositionsTable, BrokerOrdersTable, ProviderLogo },
   props: {
     broker: { type: Object, required: true },
     status: { type: Object, default: () => null },
@@ -185,29 +183,30 @@ export default {
 .broker-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 4px 0;
+  gap: 16px;
+  padding: 2px 0;
 }
 .bp-status-card {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
-  padding: 16px 18px;
-  border-radius: 12px;
-  border: 1px solid #eef0f3;
-  background: linear-gradient(135deg, #ffffff 0%, #f7fafe 100%);
+  padding: 4px 0 20px;
+  border: 0;
+  border-bottom: 1px solid #e8edf3;
+  border-radius: 0;
+  background: transparent;
   &.is-connected {
-    border-color: rgba(82, 196, 26, 0.35);
-    background: linear-gradient(135deg, rgba(82, 196, 26, 0.06) 0%, #fff 60%);
+    border-bottom-color: #e8edf3;
+    background: transparent;
   }
 }
 .theme-dark .bp-status-card {
-  background: linear-gradient(135deg, #1f1f1f 0%, #181818 100%);
-  border-color: #303030;
+  background: transparent;
+  border-color: #30343a;
   &.is-connected {
-    border-color: rgba(115, 209, 61, 0.4);
-    background: linear-gradient(135deg, rgba(115, 209, 61, 0.08) 0%, #1f1f1f 60%);
+    border-color: #30343a;
+    background: transparent;
   }
 }
 .bp-status-left {
@@ -217,23 +216,23 @@ export default {
   min-width: 0;
 }
 .bp-status-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
   background: rgba(24, 144, 255, 0.08);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  i { font-size: 22px; }
+  i { font-size: 26px; }
 }
 .bp-status-meta {
   flex: 1;
   min-width: 0;
 }
 .bp-status-name {
-  font-size: 16px;
-  font-weight: 700;
+  font-size: 21px;
+  font-weight: 750;
   color: #1f1f1f;
   display: flex;
   align-items: center;
@@ -250,7 +249,7 @@ export default {
 }
 .theme-dark .bp-status-line { color: rgba(255, 255, 255, 0.65); }
 .bp-status-text { font-weight: 500; }
-.bp-status-account { color: #1890ff; font-variant-numeric: tabular-nums; }
+.bp-status-account { color: var(--primary-color, #1890ff); font-variant-numeric: tabular-nums; }
 .bp-badge-row {
   margin-top: 10px;
   display: flex;
@@ -260,14 +259,47 @@ export default {
 .bp-badge { font-size: 11px; }
 .bp-status-actions {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   gap: 8px;
   flex-shrink: 0;
 }
 .bp-inner-tabs {
-  /deep/ .ant-tabs-bar { border-bottom-color: #ececec; }
+  ::v-deep .ant-tabs-bar { border-bottom-color: #ececec; }
+  ::v-deep .ant-tabs-ink-bar { background: var(--primary-color, #1677ff); }
+  ::v-deep .ant-tabs-tab {
+    color: #475569 !important;
+    background: transparent !important;
+  }
+  ::v-deep .ant-tabs-tab-active,
+  ::v-deep .ant-tabs-tab:hover {
+    color: var(--primary-color-active, #0958d9) !important;
+    background: transparent !important;
+  }
+  ::v-deep .ant-tabs-tab-active span,
+  ::v-deep .ant-tabs-tab:hover span {
+    color: inherit;
+  }
 }
-.theme-dark .bp-inner-tabs /deep/ .ant-tabs-bar { border-bottom-color: #303030; }
+.theme-dark .bp-inner-tabs ::v-deep .ant-tabs-bar { border-bottom-color: #303030; }
+.theme-dark .bp-inner-tabs ::v-deep .ant-tabs-ink-bar { background: var(--primary-color, #1890ff); }
+.theme-dark .bp-inner-tabs ::v-deep .ant-tabs-tab {
+  background: transparent !important;
+  color: rgba(255, 255, 255, 0.58) !important;
+}
+.theme-dark .bp-inner-tabs ::v-deep .ant-tabs-tab span {
+  color: inherit;
+}
+.theme-dark .bp-inner-tabs ::v-deep .ant-tabs-tab:hover {
+  background: transparent !important;
+  color: var(--primary-color, #1890ff) !important;
+}
+.theme-dark .bp-inner-tabs ::v-deep .ant-tabs-tab-active {
+  background: transparent !important;
+  color: var(--primary-color, #1890ff) !important;
+}
+.theme-dark .bp-inner-tabs ::v-deep .ant-tabs-tab-disabled {
+  color: rgba(255, 255, 255, 0.25) !important;
+}
 .bp-form-wrapper {
   padding: 8px 4px 16px;
   display: flex;
@@ -285,14 +317,39 @@ export default {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  i { color: #1890ff; margin-top: 2px; }
-  a { color: #1890ff; }
+  i { color: var(--primary-color, #1890ff); margin-top: 2px; }
+  a { color: var(--primary-color, #1890ff); }
 }
 .theme-dark .bp-form-helper {
-  background: rgba(24, 144, 255, 0.08);
-  border-color: rgba(88, 166, 255, 0.3);
+  background: color-mix(in srgb, var(--primary-color, #1890ff) 8%, transparent);
+  border-color: color-mix(in srgb, var(--primary-color, #1890ff) 30%, transparent);
   color: rgba(255, 255, 255, 0.55);
-  a { color: #58a6ff; }
+  a { color: var(--primary-color, #1890ff); }
+}
+.theme-dark .bp-form-wrapper {
+  ::v-deep .broker-form .ant-form-item-label > label {
+    color: rgba(255, 255, 255, 0.62);
+  }
+
+  ::v-deep .broker-form .ant-input,
+  ::v-deep .broker-form .ant-input-password {
+    background: #141414 !important;
+    border-color: #303030 !important;
+    color: rgba(255, 255, 255, 0.86) !important;
+  }
+
+  ::v-deep .broker-form .ant-input-password .ant-input {
+    background: transparent !important;
+    border-color: transparent !important;
+  }
+
+  ::v-deep .broker-form .ant-input::placeholder {
+    color: rgba(255, 255, 255, 0.28);
+  }
+
+  ::v-deep .broker-form .ant-input-password-icon {
+    color: rgba(255, 255, 255, 0.45);
+  }
 }
 .bp-cloud-alert { margin-bottom: 0; }
 </style>

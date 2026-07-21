@@ -94,15 +94,6 @@
                 </a-input-password>
               </a-form-item>
 
-              <!-- Turnstile for Login -->
-              <Turnstile
-                ref="loginTurnstile"
-                :siteKey="securityConfig.turnstile_site_key"
-                :enabled="securityConfig.turnstile_enabled"
-                @success="(t) => loginTurnstileToken = t"
-                @error="() => loginTurnstileToken = null"
-              />
-
               <a-form-item style="margin-top:24px">
                 <a-button
                   size="large"
@@ -110,7 +101,7 @@
                   htmlType="submit"
                   class="submit-button"
                   :loading="loginLoading"
-                  :disabled="loginLoading || (securityConfig.turnstile_enabled && !loginTurnstileToken)"
+                  :disabled="loginLoading"
                   block
                 >{{ $t('user.login.submit') || 'Login' }}</a-button>
               </a-form-item>
@@ -184,14 +175,6 @@
                 </a-row>
               </a-form-item>
 
-              <Turnstile
-                ref="codeLoginTurnstile"
-                :siteKey="securityConfig.turnstile_site_key"
-                :enabled="securityConfig.turnstile_enabled"
-                @success="(t) => codeLoginTurnstileToken = t"
-                @error="() => codeLoginTurnstileToken = null"
-              />
-
               <a-form-item style="margin-top:24px">
                 <a-button
                   size="large"
@@ -199,7 +182,7 @@
                   htmlType="submit"
                   class="submit-button"
                   :loading="codeLoginLoading"
-                  :disabled="codeLoginLoading || (securityConfig.turnstile_enabled && !codeLoginTurnstileToken)"
+                  :disabled="codeLoginLoading"
                   block
                 >{{ $t('user.login.submit') || 'Login' }}</a-button>
               </a-form-item>
@@ -393,15 +376,6 @@
                 </a-input-password>
               </a-form-item>
 
-              <!-- Turnstile for Register -->
-              <Turnstile
-                ref="registerTurnstile"
-                :siteKey="securityConfig.turnstile_site_key"
-                :enabled="securityConfig.turnstile_enabled"
-                @success="(t) => registerTurnstileToken = t"
-                @error="() => registerTurnstileToken = null"
-              />
-
               <a-form-item style="margin-top:24px">
                 <a-button
                   size="large"
@@ -409,7 +383,7 @@
                   htmlType="submit"
                   class="submit-button"
                   :loading="registerLoading"
-                  :disabled="registerLoading || (securityConfig.turnstile_enabled && !registerTurnstileToken)"
+                  :disabled="registerLoading"
                   block
                 >{{ $t('user.register.submit') || 'Create Account' }}</a-button>
               </a-form-item>
@@ -437,6 +411,38 @@
         </div>
       </div>
     </div>
+
+    <!-- MFA Login Modal -->
+    <a-modal
+      v-model="mfaLoginVisible"
+      :title="$t('user.login.mfa.title') || 'Two-step verification'"
+      :confirmLoading="mfaLoginLoading"
+      :okText="$t('user.login.mfa.verify') || 'Verify'"
+      :cancelText="$t('common.cancel') || 'Cancel'"
+      :destroyOnClose="true"
+      @ok="handleMfaLoginVerify"
+      @cancel="resetMfaLogin"
+    >
+      <div class="mfa-login-panel">
+        <a-alert
+          type="info"
+          showIcon
+          :message="$t('user.login.mfa.hint') || 'Open your authenticator app and enter the 6-digit code for this account.'"
+          style="margin-bottom: 16px"
+        />
+        <a-input
+          v-model="mfaLoginCode"
+          size="large"
+          :maxLength="16"
+          autocomplete="one-time-code"
+          :placeholder="$t('user.login.mfa.placeholder') || '6-digit code'"
+          @pressEnter="handleMfaLoginVerify"
+        >
+          <a-icon slot="prefix" type="safety-certificate" />
+        </a-input>
+        <div v-if="mfaLoginError" class="mfa-login-error">{{ mfaLoginError }}</div>
+      </div>
+    </a-modal>
 
     <!-- Reset Password Modal -->
     <a-modal
@@ -507,21 +513,12 @@
           </a-row>
         </a-form-item>
 
-        <Turnstile
-          ref="resetTurnstile"
-          :siteKey="securityConfig.turnstile_site_key"
-          :enabled="securityConfig.turnstile_enabled"
-          @success="(t) => resetTurnstileToken = t"
-          @error="() => resetTurnstileToken = null"
-        />
-
         <a-form-item style="margin-top:24px">
           <a-button
             size="large"
             type="primary"
             htmlType="submit"
             class="submit-button"
-            :disabled="securityConfig.turnstile_enabled && !resetTurnstileToken"
             block
           >{{ $t('user.resetPassword.next') || 'Next' }}</a-button>
         </a-form-item>
@@ -642,13 +639,50 @@
         </a-result>
       </div>
     </a-modal>
+
+    <a-modal
+      v-model="turnstileModalVisible"
+      :footer="null"
+      :maskClosable="false"
+      :maskStyle="{ backgroundColor: 'rgba(15, 23, 42, 0.42)', backdropFilter: 'blur(3px)' }"
+      :width="420"
+      class="turnstile-modal"
+      wrapClassName="turnstile-modal-wrap"
+      centered
+      @cancel="cancelTurnstileChallenge"
+    >
+      <template slot="title">
+        <span class="turnstile-modal-title">
+          <a-icon type="safety-certificate" />
+          <span>{{ $t('user.security.verifyTitle') }}</span>
+        </span>
+      </template>
+      <div class="turnstile-modal-content">
+        <p class="turnstile-modal-desc">
+          {{ $t('user.security.verifyDesc') }}
+        </p>
+        <div class="turnstile-widget-shell">
+          <Turnstile
+            v-if="turnstileModalVisible"
+            ref="authTurnstile"
+            class="auth-turnstile"
+            :siteKey="securityConfig.turnstile_site_key"
+            :enabled="securityConfig.turnstile_enabled"
+            appearance="always"
+            execution="render"
+            @error="handleSharedTurnstileError"
+            @expired="resetSharedTurnstile"
+          />
+        </div>
+      </div>
+    </a-modal>
   </div>
 </template>
 
 <script>
 import { mapActions } from 'vuex'
 import { timeFix } from '@/utils/util'
-import { getSecurityConfig, sendVerificationCode, register, resetPassword, loginWithCode, getGoogleOAuthUrl, getGitHubOAuthUrl } from '@/api/auth'
+import { getSecurityConfig, issueTurnstileClearance, sendVerificationCode, register, resetPassword, loginWithCode, getGoogleOAuthUrl, getGitHubOAuthUrl, verifyLoginMfa } from '@/api/auth'
 import Turnstile from '@/components/Turnstile/index.vue'
 import storage from 'store'
 import { ACCESS_TOKEN, USER_INFO, USER_ROLES } from '@/store/mutation-types'
@@ -676,6 +710,10 @@ export default {
         auth_center_enabled: false,
         auth_center_login_url: ''
       },
+      turnstileClearance: '',
+      turnstileClearanceExpiresAt: 0,
+      turnstileClearancePromise: null,
+      turnstileModalVisible: false,
 
       // OAuth
       oauthProcessing: false,
@@ -691,13 +729,16 @@ export default {
       loginForm: this.$form.createForm(this, { name: 'loginForm' }),
       loginError: '',
       loginLoading: false,
-      loginTurnstileToken: null,
+      mfaLoginVisible: false,
+      mfaLoginLoading: false,
+      mfaLoginCode: '',
+      mfaLoginError: '',
+      mfaChallengeId: '',
 
       // Email Code Login
       codeLoginForm: this.$form.createForm(this, { name: 'codeLoginForm' }),
       codeLoginError: '',
       codeLoginLoading: false,
-      codeLoginTurnstileToken: null,
       codeLoginSendingCode: false,
       codeLoginCountdown: 0,
       codeLoginCountdownTimer: null,
@@ -706,7 +747,6 @@ export default {
       registerForm: this.$form.createForm(this, { name: 'registerForm' }),
       registerError: '',
       registerLoading: false,
-      registerTurnstileToken: null,
       registerSendingCode: false,
       registerCountdown: 0,
       registerCountdownTimer: null,
@@ -723,7 +763,6 @@ export default {
       resetPwdForm: this.$form.createForm(this, { name: 'resetPwdForm' }),
       resetError: '',
       resetLoading: false,
-      resetTurnstileToken: null,
       resetSendingCode: false,
       resetCountdown: 0,
       resetCountdownTimer: null,
@@ -774,6 +813,67 @@ export default {
   },
   methods: {
     ...mapActions(['Login', 'Logout']),
+
+    hasValidTurnstileClearance () {
+      return this.turnstileClearance && Date.now() < this.turnstileClearanceExpiresAt - 5000
+    },
+
+    async getTurnstileClearance () {
+      if (!this.securityConfig.turnstile_enabled) {
+        return undefined
+      }
+      if (this.hasValidTurnstileClearance()) {
+        return this.turnstileClearance
+      }
+      if (this.turnstileClearancePromise) {
+        return this.turnstileClearancePromise
+      }
+      this.turnstileModalVisible = true
+      await this.$nextTick()
+      const widget = this.$refs.authTurnstile
+      if (!widget || typeof widget.execute !== 'function') {
+        throw new Error(this.$t('user.security.verificationFailed'))
+      }
+      this.turnstileClearancePromise = widget.execute()
+        .then(token => issueTurnstileClearance({ turnstile_token: token }))
+        .then(res => {
+          if (res.code !== 1 || !res.data?.turnstile_clearance) {
+            throw new Error(this.$t('user.security.verificationFailed'))
+          }
+          this.turnstileClearance = res.data.turnstile_clearance
+          const ttlMs = Math.max(30, Number(res.data.expires_in || 600)) * 1000
+          this.turnstileClearanceExpiresAt = Date.now() + ttlMs
+          this.turnstileModalVisible = false
+          return this.turnstileClearance
+        })
+        .finally(() => {
+          this.turnstileClearancePromise = null
+        })
+      return this.turnstileClearancePromise
+    },
+
+    resetSharedTurnstile () {
+      this.turnstileClearance = ''
+      this.turnstileClearanceExpiresAt = 0
+      if (this.$refs.authTurnstile) {
+        this.$refs.authTurnstile.reset()
+      }
+    },
+
+    cancelTurnstileChallenge () {
+      if (this.$refs.authTurnstile) {
+        this.$refs.authTurnstile.reset()
+      }
+      this.turnstileModalVisible = false
+    },
+
+    handleSharedTurnstileError () {
+      this.resetSharedTurnstile()
+    },
+
+    isTurnstileErrorMessage (message) {
+      return /turnstile|clearance|verification/i.test(String(message || ''))
+    },
 
     async loadSecurityConfig () {
       try {
@@ -872,32 +972,120 @@ export default {
         return
       }
 
-      this.loginForm.validateFields(['username', 'password'], (err, values) => {
+      this.loginForm.validateFields(['username', 'password'], async (err, values) => {
         if (err) return
 
         this.loginLoading = true
         this.loginError = ''
 
-        this.Login({ ...values, turnstile_token: this.loginTurnstileToken })
-          .then(() => {
-            this.$router.push({ path: '/' })
-            this.$notification.success({
-              message: 'Welcome',
-              description: `${timeFix()}, welcome back.`
-            })
-            this.$nextTick(() => promptChangeInitialPassword())
+        let turnstileClearance
+        try {
+          turnstileClearance = await this.getTurnstileClearance()
+        } catch (e) {
+          this.loginLoading = false
+          this.loginError = this.$t('user.security.verificationFailed')
+          return
+        }
+
+        this.Login({ ...values, turnstile_clearance: turnstileClearance })
+          .then((res) => {
+            if (res && res.data && res.data.mfa_required) {
+              this.mfaChallengeId = res.data.challenge_id
+              this.mfaLoginCode = ''
+              this.mfaLoginError = ''
+              this.mfaLoginVisible = true
+              return
+            }
+            this.afterLoginSuccess()
           })
           .catch(err => {
             const response = err.response || {}
             const data = response.data || {}
             this.loginError = data.msg || err.message || 'Login failed'
-            if (this.$refs.loginTurnstile) this.$refs.loginTurnstile.reset()
-            this.loginTurnstileToken = null
+            if (this.isTurnstileErrorMessage(this.loginError)) {
+              this.resetSharedTurnstile()
+            }
           })
           .finally(() => {
             this.loginLoading = false
           })
       })
+    },
+
+    async handleMfaLoginVerify () {
+      const code = (this.mfaLoginCode || '').trim()
+      if (!code) {
+        this.mfaLoginError = this.$t('user.login.mfa.required') || 'Please enter the verification code'
+        return
+      }
+      this.mfaLoginLoading = true
+      this.mfaLoginError = ''
+      try {
+        const res = await verifyLoginMfa({
+          challenge_id: this.mfaChallengeId,
+          code
+        })
+        if (res.code === 1 && res.data && res.data.token) {
+          this.applyLoginResult(res.data)
+          this.resetMfaLogin()
+          this.afterLoginSuccess()
+        } else {
+          this.mfaLoginError = res.msg || this.$t('user.login.mfa.failed') || 'Verification failed'
+        }
+      } catch (err) {
+        this.mfaLoginError = err.response?.data?.msg || err.message || this.$t('user.login.mfa.failed') || 'Verification failed'
+      } finally {
+        this.mfaLoginLoading = false
+      }
+    },
+
+    resetMfaLogin () {
+      this.mfaLoginVisible = false
+      this.mfaLoginCode = ''
+      this.mfaLoginError = ''
+      this.mfaChallengeId = ''
+    },
+
+    afterLoginSuccess () {
+      this.$router.push({ path: '/' })
+      this.$notification.success({
+        message: 'Welcome',
+        description: `${timeFix()}, welcome back.`
+      })
+      this.$nextTick(() => promptChangeInitialPassword())
+    },
+
+    applyLoginResult (data) {
+      const expiresAt = new Date().getTime() + 7 * 24 * 60 * 60 * 1000
+      storage.set(ACCESS_TOKEN, data.token, expiresAt)
+      this.$store.commit('SET_TOKEN', data.token)
+
+      if (data.userinfo) {
+        const userInfoData = { ...data.userinfo }
+        if (typeof userInfoData.is_demo === 'undefined') {
+          userInfoData.is_demo = false
+        }
+
+        storage.set(USER_INFO, userInfoData, expiresAt)
+        this.$store.commit('SET_INFO', userInfoData)
+
+        const name = userInfoData.nickname || userInfoData.username || 'User'
+        this.$store.commit('SET_NAME', { name, welcome: timeFix() })
+        this.$store.commit('SET_AVATAR', userInfoData.avatar || '/avatar2.jpg')
+
+        let roles = [{ id: 'default', permissionList: [] }]
+        if (userInfoData.role) {
+          if (Array.isArray(userInfoData.role)) {
+            roles = userInfoData.role
+          } else if (typeof userInfoData.role === 'object') {
+            roles = [userInfoData.role]
+          } else {
+            roles = [{ id: userInfoData.role, permissionList: [] }]
+          }
+        }
+        storage.set(USER_ROLES, roles, expiresAt)
+        this.$store.commit('SET_ROLES', roles)
+      }
     },
 
     // ==================== Email Code Login ====================
@@ -909,10 +1097,11 @@ export default {
         this.codeLoginError = ''
 
         try {
+          const turnstileClearance = await this.getTurnstileClearance()
           const res = await sendVerificationCode({
             email: values.email,
             type: 'login',
-            turnstile_token: this.codeLoginTurnstileToken
+            turnstile_clearance: turnstileClearance
           })
 
           if (res.code === 1) {
@@ -920,9 +1109,15 @@ export default {
             this.startCodeLoginCountdown()
           } else {
             this.codeLoginError = res.msg || 'Failed to send code'
+            if (this.isTurnstileErrorMessage(this.codeLoginError)) {
+              this.resetSharedTurnstile()
+            }
           }
         } catch (e) {
-          this.codeLoginError = e.response?.data?.msg || 'Failed to send code'
+          this.codeLoginError = e.response?.data?.msg || this.$t('user.security.verificationFailed') || 'Failed to send code'
+          if (this.isTurnstileErrorMessage(this.codeLoginError)) {
+            this.resetSharedTurnstile()
+          }
         } finally {
           this.codeLoginSendingCode = false
         }
@@ -958,44 +1153,35 @@ export default {
           const res = await loginWithCode({
             email: values.email,
             code: values.code,
-            turnstile_token: this.codeLoginTurnstileToken,
             referral_code: this.referralCode
           })
 
           if (res.code === 1 && res.data?.token) {
-            // 保存 token（先保存到 storage，确保请求拦截器能读取到）
             const expiresAt = new Date().getTime() + 7 * 24 * 60 * 60 * 1000
             storage.set(ACCESS_TOKEN, res.data.token, expiresAt)
             this.$store.commit('SET_TOKEN', res.data.token)
 
-            // 保存用户信息（从登录接口返回的 userinfo）
             if (res.data.userinfo) {
               const userInfoData = { ...res.data.userinfo }
-              // 确保有 is_demo 字段，避免 GetInfo 认为缓存过期
               if (typeof userInfoData.is_demo === 'undefined') {
                 userInfoData.is_demo = false
               }
 
-              // 保存到 storage，确保 GetInfo 能读取到
               storage.set(USER_INFO, userInfoData, expiresAt)
               this.$store.commit('SET_INFO', userInfoData)
 
-              // 设置用户名
               if (userInfoData.nickname) {
                 this.$store.commit('SET_NAME', { name: userInfoData.nickname, welcome: timeFix() })
               } else if (userInfoData.username) {
                 this.$store.commit('SET_NAME', { name: userInfoData.username, welcome: timeFix() })
               }
 
-              // 设置头像
               if (userInfoData.avatar) {
                 this.$store.commit('SET_AVATAR', userInfoData.avatar)
               }
 
-              // 设置角色（如果有）
               let roles = []
               if (userInfoData.role) {
-                // 处理 role 可能是对象或数组的情况
                 if (Array.isArray(userInfoData.role)) {
                   roles = userInfoData.role
                 } else if (typeof userInfoData.role === 'object') {
@@ -1004,37 +1190,29 @@ export default {
                   roles = [{ id: userInfoData.role, permissionList: [] }]
                 }
               } else {
-                // 如果没有角色信息，设置一个默认角色对象，避免路由守卫卡住
                 roles = [{ id: 'default', permissionList: [] }]
               }
               this.$store.commit('SET_ROLES', roles)
               storage.set(USER_ROLES, roles, expiresAt)
             }
 
-            // 确保 roles 已经被正确设置（使用 Vue.nextTick 确保状态已更新）
             await this.$nextTick()
 
-            // 验证 token 和 roles 是否已正确设置
             const currentToken = storage.get(ACCESS_TOKEN)
             const currentRoles = this.$store.getters.roles
             console.log('Token after save:', currentToken ? (typeof currentToken === 'string' ? 'string' : typeof currentToken) : 'missing')
             console.log('Roles after save:', currentRoles.length > 0 ? `has ${currentRoles.length} roles` : 'empty')
 
-            // 如果 roles 为空，设置默认角色
             if (currentRoles.length === 0) {
               const defaultRoles = [{ id: 'default', permissionList: [] }]
               this.$store.commit('SET_ROLES', defaultRoles)
               storage.set(USER_ROLES, defaultRoles, expiresAt)
             }
 
-            // 等待一下确保 token 已经设置到请求拦截器中
             await new Promise(resolve => setTimeout(resolve, 200))
 
-            // 重置路由，强制重新生成（根据新用户的角色）
-            // 注意：ResetRoutes 只是清空路由，不会触发路由守卫
             this.$store.dispatch('ResetRoutes')
 
-            // 直接跳转，路由守卫会检查 roles，如果 roles 已设置就不会调用 GetInfo
             const isNew = res.data.is_new_user
             this.$router.push({ path: '/' }).then(() => {
               this.$notification.success({
@@ -1045,7 +1223,6 @@ export default {
               })
             }).catch(err => {
               console.error('Router push error:', err)
-              // 即使跳转失败，也显示成功消息
               this.$notification.success({
                 message: isNew ? (this.$t('user.login.welcomeNew') || 'Welcome!') : 'Welcome',
                 description: isNew
@@ -1055,13 +1232,9 @@ export default {
             })
           } else {
             this.codeLoginError = res.msg || 'Login failed'
-            if (this.$refs.codeLoginTurnstile) this.$refs.codeLoginTurnstile.reset()
-            this.codeLoginTurnstileToken = null
           }
         } catch (e) {
           this.codeLoginError = e.response?.data?.msg || 'Login failed'
-          if (this.$refs.codeLoginTurnstile) this.$refs.codeLoginTurnstile.reset()
-          this.codeLoginTurnstileToken = null
         } finally {
           this.codeLoginLoading = false
         }
@@ -1103,10 +1276,11 @@ export default {
         this.registerError = ''
 
         try {
+          const turnstileClearance = await this.getTurnstileClearance()
           const res = await sendVerificationCode({
             email: values.email,
             type: 'register',
-            turnstile_token: this.registerTurnstileToken
+            turnstile_clearance: turnstileClearance
           })
 
           if (res.code === 1) {
@@ -1114,9 +1288,15 @@ export default {
             this.startRegisterCountdown()
           } else {
             this.registerError = res.msg || 'Failed to send code'
+            if (this.isTurnstileErrorMessage(this.registerError)) {
+              this.resetSharedTurnstile()
+            }
           }
         } catch (e) {
-          this.registerError = e.response?.data?.msg || 'Failed to send code'
+          this.registerError = e.response?.data?.msg || this.$t('user.security.verificationFailed') || 'Failed to send code'
+          if (this.isTurnstileErrorMessage(this.registerError)) {
+            this.resetSharedTurnstile()
+          }
         } finally {
           this.registerSendingCode = false
         }
@@ -1154,7 +1334,6 @@ export default {
             code: values.code,
             username: values.username,
             password: values.password,
-            turnstile_token: this.registerTurnstileToken,
             referral_code: this.referralCode
           })
 
@@ -1162,39 +1341,31 @@ export default {
             this.$message.success(this.$t('user.register.success') || 'Registration successful')
 
             if (res.data?.token) {
-              // 保存 token（先保存到 storage，确保请求拦截器能读取到）
               const expiresAt = new Date().getTime() + 7 * 24 * 60 * 60 * 1000
               storage.set(ACCESS_TOKEN, res.data.token, expiresAt)
               this.$store.commit('SET_TOKEN', res.data.token)
 
-              // 保存用户信息（从注册接口返回的 userinfo）
               if (res.data.userinfo) {
                 const userInfoData = { ...res.data.userinfo }
-                // 确保有 is_demo 字段，避免 GetInfo 认为缓存过期
                 if (typeof userInfoData.is_demo === 'undefined') {
                   userInfoData.is_demo = false
                 }
 
-                // 保存到 storage，确保 GetInfo 能读取到
                 storage.set(USER_INFO, userInfoData, expiresAt)
                 this.$store.commit('SET_INFO', userInfoData)
 
-                // 设置用户名
                 if (userInfoData.nickname) {
                   this.$store.commit('SET_NAME', { name: userInfoData.nickname, welcome: timeFix() })
                 } else if (userInfoData.username) {
                   this.$store.commit('SET_NAME', { name: userInfoData.username, welcome: timeFix() })
                 }
 
-                // 设置头像
                 if (userInfoData.avatar) {
                   this.$store.commit('SET_AVATAR', userInfoData.avatar)
                 }
 
-                // 设置角色（如果有）
                 let roles = []
                 if (userInfoData.role) {
-                  // 处理 role 可能是对象或数组的情况
                   if (Array.isArray(userInfoData.role)) {
                     roles = userInfoData.role
                   } else if (typeof userInfoData.role === 'object') {
@@ -1203,37 +1374,29 @@ export default {
                     roles = [{ id: userInfoData.role, permissionList: [] }]
                   }
                 } else {
-                  // 如果没有角色信息，设置一个默认角色对象，避免路由守卫卡住
                   roles = [{ id: 'default', permissionList: [] }]
                 }
               this.$store.commit('SET_ROLES', roles)
               storage.set(USER_ROLES, roles, expiresAt)
               }
 
-              // 确保 roles 已经被正确设置（使用 Vue.nextTick 确保状态已更新）
               await this.$nextTick()
 
-              // 验证 token 和 roles 是否已正确设置
               const currentToken = storage.get(ACCESS_TOKEN)
               const currentRoles = this.$store.getters.roles
               console.log('Register - Token after save:', currentToken ? (typeof currentToken === 'string' ? 'string' : typeof currentToken) : 'missing')
               console.log('Register - Roles after save:', currentRoles.length > 0 ? `has ${currentRoles.length} roles` : 'empty')
 
-              // 如果 roles 为空，设置默认角色
               if (currentRoles.length === 0) {
                 const defaultRoles = [{ id: 'default', permissionList: [] }]
                 this.$store.commit('SET_ROLES', defaultRoles)
                 storage.set(USER_ROLES, defaultRoles, expiresAt)
               }
 
-              // 等待一下确保 token 已经设置到请求拦截器中
               await new Promise(resolve => setTimeout(resolve, 200))
 
-              // 重置路由，强制重新生成（根据新用户的角色）
-              // 注意：ResetRoutes 只是清空路由，不会触发路由守卫
               this.$store.dispatch('ResetRoutes')
 
-              // 直接跳转，路由守卫会检查 roles，如果 roles 已设置就不会调用 GetInfo
               this.$router.push({ path: '/' }).then(() => {
                 this.$notification.success({
                   message: 'Welcome',
@@ -1241,7 +1404,6 @@ export default {
                 })
               }).catch(err => {
                 console.error('Router push error:', err)
-                // 即使跳转失败，也显示成功消息
                 this.$notification.success({
                   message: 'Welcome',
                   description: `${timeFix()}, welcome to QuantDinger!`
@@ -1253,13 +1415,9 @@ export default {
             }
           } else {
             this.registerError = res.msg || 'Registration failed'
-            if (this.$refs.registerTurnstile) this.$refs.registerTurnstile.reset()
-            this.registerTurnstileToken = null
           }
         } catch (e) {
           this.registerError = e.response?.data?.msg || 'Registration failed'
-          if (this.$refs.registerTurnstile) this.$refs.registerTurnstile.reset()
-          this.registerTurnstileToken = null
         } finally {
           this.registerLoading = false
         }
@@ -1287,10 +1445,11 @@ export default {
         this.resetError = ''
 
         try {
+          const turnstileClearance = await this.getTurnstileClearance()
           const res = await sendVerificationCode({
             email: values.email,
             type: 'reset_password',
-            turnstile_token: this.resetTurnstileToken
+            turnstile_clearance: turnstileClearance
           })
 
           if (res.code === 1) {
@@ -1298,9 +1457,15 @@ export default {
             this.startResetCountdown()
           } else {
             this.resetError = res.msg || 'Failed to send code'
+            if (this.isTurnstileErrorMessage(this.resetError)) {
+              this.resetSharedTurnstile()
+            }
           }
         } catch (e) {
-          this.resetError = e.response?.data?.msg || 'Failed to send code'
+          this.resetError = e.response?.data?.msg || this.$t('user.security.verificationFailed') || 'Failed to send code'
+          if (this.isTurnstileErrorMessage(this.resetError)) {
+            this.resetSharedTurnstile()
+          }
         } finally {
           this.resetSendingCode = false
         }
@@ -1370,8 +1535,7 @@ export default {
           const res = await resetPassword({
             email: this.resetEmail,
             code: this.resetCode,
-            new_password: values.new_password,
-            turnstile_token: this.resetTurnstileToken
+            new_password: values.new_password
           })
 
           if (res.code === 1) {
@@ -1429,6 +1593,51 @@ export default {
     padding: 32px;
     border-radius: 8px;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+
+    ::v-deep .ant-input,
+    ::v-deep .ant-input-affix-wrapper,
+    ::v-deep .ant-input-password,
+    ::v-deep .ant-input-password .ant-input {
+      background: #fff !important;
+      border-color: #d9d9d9 !important;
+      color: rgba(0, 0, 0, 0.85) !important;
+      box-shadow: none;
+    }
+
+    ::v-deep .ant-input:hover,
+    ::v-deep .ant-input-affix-wrapper:hover,
+    ::v-deep .ant-input-password:hover,
+    ::v-deep .ant-input:focus,
+    ::v-deep .ant-input-affix-wrapper-focused,
+    ::v-deep .ant-input-affix-wrapper:focus,
+    ::v-deep .ant-input-password:focus-within {
+      border-color: var(--primary-color, #1890ff) !important;
+      box-shadow: 0 0 0 2px var(--primary-color-soft, rgba(24, 144, 255, 0.12)) !important;
+    }
+
+    ::v-deep .ant-input::placeholder,
+    ::v-deep .ant-input-password .ant-input::placeholder {
+      color: rgba(0, 0, 0, 0.35) !important;
+    }
+
+    ::v-deep .ant-input-prefix,
+    ::v-deep .ant-input-suffix,
+    ::v-deep .ant-input-password-icon,
+    ::v-deep .ant-input-password .anticon {
+      color: rgba(0, 0, 0, 0.25) !important;
+    }
+
+    ::v-deep .ant-btn-default {
+      background: #fff !important;
+      border-color: #d9d9d9 !important;
+      color: rgba(0, 0, 0, 0.65) !important;
+    }
+
+    ::v-deep .ant-btn-default:hover,
+    ::v-deep .ant-btn-default:focus {
+      border-color: var(--primary-color, #1890ff) !important;
+      color: var(--primary-color, #1890ff) !important;
+    }
   }
 
   .oauth-processing {
@@ -1472,12 +1681,12 @@ export default {
       transition: all 0.3s;
 
       &:hover {
-        color: #1890ff;
+        color: var(--primary-color, #1890ff);
       }
 
       &.active {
-        color: #1890ff;
-        border-bottom-color: #1890ff;
+        color: var(--primary-color, #1890ff);
+        border-bottom-color: var(--primary-color, #1890ff);
         font-weight: 500;
       }
     }
@@ -1497,7 +1706,7 @@ export default {
     color: rgba(0, 0, 0, 0.45);
 
     .anticon {
-      color: #1890ff;
+      color: var(--primary-color, #1890ff);
     }
   }
 
@@ -1507,7 +1716,7 @@ export default {
     font-size: 14px;
 
     a {
-      color: #1890ff;
+      color: var(--primary-color, #1890ff);
       cursor: pointer;
 
       &:hover {
@@ -1588,7 +1797,7 @@ export default {
     }
     .legal-toggle {
       font-size: 12px;
-      color: #1890ff;
+      color: var(--primary-color, #1890ff);
       cursor: pointer;
     }
     .legal-content {
@@ -1610,6 +1819,15 @@ export default {
       color: #ff4d4f;
       font-size: 12px;
       line-height: 1.4;
+    }
+  }
+
+  .mfa-login-panel {
+    .mfa-login-error {
+      margin-top: 8px;
+      color: #ff4d4f;
+      font-size: 13px;
+      line-height: 1.5;
     }
   }
 }
@@ -1652,6 +1870,186 @@ export default {
     .anticon {
       font-size: 14px;
     }
+  }
+}
+
+::v-deep .turnstile-modal-wrap {
+  .ant-modal {
+    max-width: calc(100vw - 32px);
+  }
+
+  .ant-modal-mask {
+    background: rgba(15, 23, 42, 0.42);
+    backdrop-filter: blur(3px);
+  }
+
+  .ant-modal-content {
+    overflow: hidden;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 22px 60px rgba(15, 23, 42, 0.22);
+  }
+
+  .ant-modal-header {
+    padding: 18px 22px;
+    border-bottom: 1px solid #edf2f7;
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  }
+
+  .ant-modal-title {
+    color: #111827;
+    font-size: 17px;
+    font-weight: 700;
+  }
+
+  .ant-modal-close {
+    color: #64748b;
+
+    &:hover {
+      color: #111827;
+    }
+  }
+
+  .ant-modal-body {
+    padding: 24px 24px 26px;
+    background:
+      radial-gradient(circle at 18% 0%, rgba(82, 196, 26, 0.08), transparent 34%),
+      #ffffff;
+  }
+}
+
+.turnstile-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+
+  .anticon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    color: #2f8f14;
+    background: rgba(82, 196, 26, 0.12);
+  }
+}
+
+.turnstile-modal-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.turnstile-modal-desc {
+  max-width: 320px;
+  margin: 0 0 18px;
+  color: #475569;
+  font-size: 14px;
+  line-height: 1.65;
+  text-align: center;
+}
+
+.turnstile-widget-shell {
+  width: 100%;
+  min-height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.turnstile-modal-content ::v-deep .turnstile-container {
+  margin: 0;
+  min-height: 72px;
+  justify-content: center;
+}
+
+.turnstile-modal-content ::v-deep .turnstile-error {
+  max-width: 320px;
+  text-align: center;
+}
+</style>
+
+<style lang="less">
+.turnstile-modal-wrap {
+  .ant-modal {
+    max-width: calc(100vw - 32px);
+  }
+
+  .ant-modal-content {
+    overflow: hidden;
+    border-radius: 14px;
+    background: #ffffff !important;
+    box-shadow: 0 22px 60px rgba(15, 23, 42, 0.22);
+  }
+
+  .ant-modal-header {
+    padding: 18px 22px;
+    border-bottom: 1px solid #edf2f7;
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
+  }
+
+  .ant-modal-title,
+  .turnstile-modal-title {
+    color: #111827 !important;
+    font-size: 17px;
+    font-weight: 700;
+  }
+
+  .turnstile-modal-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .turnstile-modal-title .anticon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    color: #2f8f14;
+    background: rgba(82, 196, 26, 0.12);
+  }
+
+  .ant-modal-close {
+    color: #64748b;
+  }
+
+  .ant-modal-close:hover {
+    color: #111827;
+  }
+
+  .ant-modal-body {
+    padding: 24px 24px 26px;
+    color: #111827 !important;
+    background:
+      radial-gradient(circle at 18% 0%, rgba(82, 196, 26, 0.08), transparent 34%),
+      #ffffff !important;
+  }
+}
+
+html body .ant-modal-wrap.turnstile-modal-wrap {
+  .ant-modal-content {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  .ant-modal-header {
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
+    border-bottom-color: #edf2f7 !important;
+  }
+
+  .ant-modal-body {
+    background:
+      radial-gradient(circle at 18% 0%, rgba(82, 196, 26, 0.08), transparent 34%),
+      #ffffff !important;
+    color: #111827 !important;
   }
 }
 </style>

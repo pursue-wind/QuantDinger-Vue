@@ -14,12 +14,6 @@
         <a-button :loading="loading" @click="loadCredentials">
           <a-icon type="reload" /> {{ $t('brokerAccounts.refresh') }}
         </a-button>
-        <a-button class="crypto-open-account-btn" @click="signupModalVisible = true">
-          <a-icon type="rocket" /> {{ $t('profile.exchange.openAccount') }}
-        </a-button>
-        <a-button type="primary" @click="openAddModal">
-          <a-icon type="plus" /> {{ $t('brokerAccounts.cryptoSection.addAccount') }}
-        </a-button>
       </div>
     </div>
 
@@ -27,9 +21,7 @@
       <div v-if="!loading && filteredItems.length === 0" class="crypto-empty">
         <a-icon type="inbox" />
         <div class="crypto-empty-text">{{ $t('brokerAccounts.cryptoSection.empty') }}</div>
-        <a-button type="link" @click="openAddModal">
-          {{ $t('brokerAccounts.cryptoSection.emptyCta') }} →
-        </a-button>
+        <div class="crypto-empty-hint">{{ $t('brokerAccounts.cryptoSection.emptyHint') }}</div>
       </div>
 
       <div v-else class="crypto-grid">
@@ -55,7 +47,7 @@
             </div>
           </div>
           <div class="crypto-item-footer">
-            <a-button size="small" type="primary" ghost @click="openSnapshotModal(item)">
+            <a-button size="small" class="crypto-view-account-btn" @click="openSnapshotModal(item)">
               <a-icon type="fund" /> {{ $t('trading-assistant.positions.viewAccountPositions') }}
             </a-button>
             <a-button size="small" @click="openRenameModal(item)">
@@ -86,16 +78,12 @@
       :credential="renameTarget"
       @success="onCredentialRenamed"
     />
-    <exchange-signup-modal
-      :visible.sync="signupModalVisible"
-      :is-dark-theme="isDarkTheme"
-    />
-
     <a-modal
       :visible="snapshotModalVisible"
       :title="snapshotModalTitle"
       :footer="null"
       width="820px"
+      :wrap-class-name="snapshotModalWrapClass"
       :body-style="{ paddingTop: '8px' }"
       @cancel="snapshotModalVisible = false"
     >
@@ -186,27 +174,16 @@
 import { listExchangeCredentials, deleteExchangeCredential } from '@/api/credentials'
 import { getAccountSnapshot } from '@/api/strategy'
 import ExchangeAccountModal from '@/components/ExchangeAccountModal/ExchangeAccountModal.vue'
-import ExchangeSignupModal from '@/components/ExchangeSignupModal/ExchangeSignupModal.vue'
 import RenameCredentialModal from '@/components/RenameCredentialModal/RenameCredentialModal.vue'
-import { getExchangeDisplayName } from '@/utils/exchangeCredential'
+import { filterCryptoExchangeCredentials, getExchangeDisplayName } from '@/utils/exchangeCredential'
 import moment from 'moment'
-
-const CRYPTO_EXCHANGE_IDS = new Set([
-  'binance', 'okx', 'bitget', 'bybit', 'coinbaseexchange',
-  'kraken', 'kucoin', 'gate', 'bitfinex', 'deepcoin', 'htx'
-])
 
 const DISPLAY_NAMES = {
   binance: 'Binance',
   okx: 'OKX',
   bitget: 'Bitget',
   bybit: 'Bybit',
-  coinbaseexchange: 'Coinbase',
-  kraken: 'Kraken',
-  kucoin: 'KuCoin',
   gate: 'Gate.io',
-  bitfinex: 'Bitfinex',
-  deepcoin: 'Deepcoin',
   htx: 'HTX'
 }
 
@@ -215,27 +192,22 @@ const ICON_COLORS = {
   okx: '#000',
   bitget: '#00D1FF',
   bybit: '#F7A600',
-  coinbaseexchange: '#1652F0',
-  kraken: '#5741D9',
-  kucoin: '#24AE8F',
   gate: '#17E1A4',
-  bitfinex: '#16B157',
-  deepcoin: '#7B61FF',
   htx: '#1B2C3B'
 }
 
 export default {
   name: 'CryptoExchangeAccountsCard',
-  components: { ExchangeAccountModal, ExchangeSignupModal, RenameCredentialModal },
+  components: { ExchangeAccountModal, RenameCredentialModal },
   props: {
-    isDarkTheme: { type: Boolean, default: false }
+    isDarkTheme: { type: Boolean, default: false },
+    exchangeId: { type: String, default: '' }
   },
   data () {
     return {
       items: [],
       loading: false,
       addModalVisible: false,
-      signupModalVisible: false,
       renameModalVisible: false,
       renameTarget: null,
       snapshotModalVisible: false,
@@ -252,7 +224,7 @@ export default {
   },
   computed: {
     filteredItems () {
-      return this.items.filter(it => CRYPTO_EXCHANGE_IDS.has(String(it.exchange_id || '').toLowerCase()))
+      return filterCryptoExchangeCredentials(this.items, this.exchangeId)
     },
     snapshotModalTitle () {
       const item = this.snapshotTarget
@@ -279,6 +251,10 @@ export default {
         ? `${this.$t('trading-assistant.positions.tabOpenOrders')} (${n})`
         : this.$t('trading-assistant.positions.tabOpenOrders')
     },
+    snapshotModalWrapClass () {
+      const base = 'exchange-account-snapshot-modal'
+      return this.isDarkTheme ? `${base} ${base}--dark` : base
+    },
     positionColumns () {
       return [
         { title: this.$t('trading-assistant.table.symbol'), dataIndex: 'symbol', width: 120 },
@@ -303,6 +279,15 @@ export default {
     this.loadCredentials()
   },
   methods: {
+    emitSummary () {
+      this.$emit('summary-change', {
+        items: this.items.map(item => ({
+          id: item.id,
+          exchange_id: item.exchange_id,
+          name: item.name || ''
+        }))
+      })
+    },
     exchangeDisplayName (id) {
       return getExchangeDisplayName(id) || DISPLAY_NAMES[id] || (id ? id.toUpperCase() : '--')
     },
@@ -318,7 +303,7 @@ export default {
       return name.charAt(0).toUpperCase()
     },
     iconBg (id) {
-      return ICON_COLORS[id] || '#1890ff'
+      return ICON_COLORS[id] || 'var(--primary-color, #1890ff)'
     },
     formatTime (raw) {
       if (raw === null || raw === undefined || raw === '') return ''
@@ -384,6 +369,7 @@ export default {
         this.items = []
       } finally {
         this.loading = false
+        this.emitSummary()
       }
     },
     openAddModal () {
@@ -466,8 +452,21 @@ export default {
   margin-bottom: 16px;
 }
 .crypto-card.theme-dark {
-  background: #1f1f1f;
+  background: #111;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+
+  ::v-deep .ant-btn:not(.ant-btn-primary):not(.ant-btn-danger):not(.ant-btn-link) {
+    background: #181818;
+    border-color: #3a3a3a;
+    color: rgba(255, 255, 255, 0.76);
+  }
+
+  ::v-deep .ant-btn:not(.ant-btn-primary):not(.ant-btn-danger):not(.ant-btn-link):hover,
+  ::v-deep .ant-btn:not(.ant-btn-primary):not(.ant-btn-danger):not(.ant-btn-link):focus {
+    border-color: var(--primary-color, #1890ff);
+    color: var(--primary-color, #1890ff);
+    background: color-mix(in srgb, var(--primary-color, #1890ff) 10%, #181818);
+  }
 }
 .crypto-card-header {
   display: flex;
@@ -484,7 +483,7 @@ export default {
   align-items: center;
   gap: 8px;
 }
-.crypto-card-title-icon { color: #1890ff; font-size: 18px; }
+.crypto-card-title-icon { color: var(--primary-color, #1890ff); font-size: 18px; }
 .crypto-card-subtitle {
   margin-top: 4px;
   font-size: 12px;
@@ -509,7 +508,13 @@ export default {
   color: #8c8c8c;
   i { font-size: 28px; color: #d9d9d9; display: block; margin-bottom: 10px; }
 }
+.crypto-card.theme-dark .crypto-empty {
+  color: rgba(255, 255, 255, 0.5);
+  i { color: rgba(255, 255, 255, 0.25); }
+}
 .crypto-empty-text { font-size: 13px; margin-bottom: 6px; }
+.crypto-empty-hint { font-size: 12px; color: #a0a8b5; }
+.crypto-card.theme-dark .crypto-empty-hint { color: rgba(255, 255, 255, 0.38); }
 .crypto-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
@@ -531,7 +536,7 @@ export default {
   box-shadow: 0 4px 12px rgba(24, 144, 255, 0.08);
 }
 .crypto-card.theme-dark .crypto-item {
-  background: linear-gradient(135deg, #262626 0%, #1f1f1f 100%);
+  background: #181818;
   border-color: #303030;
 }
 .crypto-item-top {
@@ -593,6 +598,31 @@ export default {
 .crypto-card.theme-dark .crypto-item-footer {
   border-top-color: #303030;
 }
+.crypto-view-account-btn {
+  border-color: var(--primary-color, #1677ff);
+  background: color-mix(in srgb, var(--primary-color, #1677ff) 10%, #ffffff);
+  color: var(--primary-color-active, #0958d9);
+  font-weight: 600;
+}
+.crypto-view-account-btn:hover,
+.crypto-view-account-btn:focus {
+  border-color: var(--primary-color-active, #0958d9);
+  background: var(--primary-color, #1677ff);
+  color: #fff;
+}
+.crypto-card.theme-dark {
+  .crypto-view-account-btn {
+    border-color: color-mix(in srgb, var(--primary-color, #1890ff) 55%, transparent);
+    background: color-mix(in srgb, var(--primary-color, #1890ff) 16%, transparent);
+    color: var(--primary-color-hover, #9ecbff);
+  }
+  .crypto-view-account-btn:hover,
+  .crypto-view-account-btn:focus {
+    border-color: var(--primary-color, #1890ff);
+    background: var(--primary-color-active, #1f6feb);
+    color: #fff;
+  }
+}
 .snapshot-modal-hint { margin-bottom: 10px; }
 .snapshot-error-alert { margin-bottom: 10px; }
 .snapshot-error-list {
@@ -607,5 +637,112 @@ export default {
 }
 .snapshot-tabs {
   margin-top: 4px;
+}
+</style>
+
+<style lang="less">
+.exchange-account-snapshot-modal--dark {
+  .ant-modal-content,
+  .ant-modal-header,
+  .ant-modal-body {
+    background: #1f1f1f;
+    color: rgba(255, 255, 255, 0.86);
+  }
+
+  .ant-modal-header {
+    border-bottom-color: #303030;
+  }
+
+  .ant-modal-title {
+    color: rgba(255, 255, 255, 0.92);
+  }
+
+  .ant-modal-close {
+    color: rgba(255, 255, 255, 0.56);
+
+    &:hover {
+      color: rgba(255, 255, 255, 0.86);
+    }
+  }
+
+  .snapshot-fetched-at {
+    color: rgba(255, 255, 255, 0.56);
+  }
+
+  .ant-alert-info {
+    background: #102437;
+    border-color: #164a72;
+  }
+
+  .ant-alert-warning {
+    background: rgba(250, 173, 20, 0.12);
+    border-color: rgba(250, 173, 20, 0.38);
+  }
+
+  .ant-alert-error {
+    background: rgba(255, 77, 79, 0.12);
+    border-color: rgba(255, 77, 79, 0.38);
+  }
+
+  .ant-alert-message,
+  .ant-alert-description {
+    color: rgba(255, 255, 255, 0.86);
+  }
+
+  .ant-tabs-bar {
+    border-bottom-color: #3a3a3a;
+  }
+
+  .ant-tabs-nav .ant-tabs-tab {
+    color: rgba(255, 255, 255, 0.58);
+
+    &:hover {
+      color: #69c0ff;
+    }
+  }
+
+  .ant-tabs-nav .ant-tabs-tab-active {
+    color: var(--primary-color-hover, #40a9ff);
+  }
+
+  .ant-tabs-ink-bar {
+    background: var(--primary-color, #1890ff);
+  }
+
+  .ant-table,
+  .ant-table-content,
+  .ant-table-body,
+  .ant-table-placeholder {
+    background: #1f1f1f;
+    color: rgba(255, 255, 255, 0.82);
+  }
+
+  .ant-table-thead > tr > th {
+    background: #141414;
+    color: rgba(255, 255, 255, 0.78);
+    border-bottom-color: #3a3a3a;
+  }
+
+  .ant-table-tbody > tr > td {
+    background: #1f1f1f;
+    color: rgba(255, 255, 255, 0.84);
+    border-bottom-color: #3a3a3a;
+  }
+
+  .ant-table-tbody > tr:hover:not(.ant-table-expanded-row) > td,
+  .ant-table-tbody > tr.ant-table-row-hover > td,
+  .ant-table-tbody > tr.ant-table-row-selected > td {
+    background: #262626 !important;
+    color: rgba(255, 255, 255, 0.92);
+  }
+
+  .ant-table-placeholder {
+    border-top-color: #3a3a3a;
+    border-bottom-color: #3a3a3a;
+  }
+
+  .ant-empty-description {
+    color: rgba(255, 255, 255, 0.56);
+  }
 }
 </style>

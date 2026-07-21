@@ -1,6 +1,5 @@
 <template>
   <div class="fast-analysis-report" :class="{ 'theme-dark': isDarkTheme }">
-    <!-- Loading State - 专业进度条 -->
     <div v-if="loading" class="loading-container">
       <div class="loading-content-pro">
         <div class="loading-header">
@@ -8,24 +7,21 @@
           <span class="loading-title">{{ $t('fastAnalysis.analyzing') }}</span>
         </div>
 
-        <!-- 进度条 -->
         <div class="progress-wrapper">
           <a-progress
             :percent="progressPercent"
             :showInfo="false"
-            strokeColor="#1890ff"
+            strokeColor="var(--primary-color, #1890ff)"
             :strokeWidth="8"
           />
           <span class="progress-text">{{ formatProgress(progressPercent) }}%</span>
         </div>
 
-        <!-- 当前步骤 -->
         <div class="current-step">
           <a-icon type="loading" spin />
           <span>{{ currentStepText }}</span>
         </div>
 
-        <!-- 步骤列表 -->
         <div class="steps-list">
           <div class="step-item" :class="{ done: step > 1, active: step === 1 }">
             <span class="step-dot"></span>
@@ -86,7 +82,7 @@
         <div class="decision-main">
           <div class="decision-badge">
             <a-icon :type="decisionIcon" />
-            <span class="decision-text">{{ result.decision }}</span>
+            <span class="decision-text">{{ decisionDisplayText }}</span>
           </div>
           <div class="confidence-ring">
             <a-progress
@@ -103,7 +99,7 @@
           </div>
         </div>
         <div class="decision-summary">
-          {{ result.summary }}
+          {{ displaySummary }}
         </div>
         <div v-if="consensusBlock" class="consensus-strip">
           <div class="consensus-strip-title">
@@ -113,7 +109,7 @@
           <div class="consensus-strip-metrics">
             <span class="cm-item">
               <em>{{ $t('fastAnalysis.consensusDecision') }}</em>
-              {{ consensusBlock.consensus_decision }}
+              {{ formatDecisionLabel(consensusBlock.consensus_decision) }}
             </span>
             <span class="cm-item">
               <em>{{ $t('fastAnalysis.consensusScore') }}</em>
@@ -124,24 +120,6 @@
               {{ formatAgreementPct(consensusBlock.agreement_ratio) }}
             </span>
           </div>
-        </div>
-      </div>
-
-      <!-- Golden Path: Next Step Actions -->
-      <div class="golden-path-bar" v-if="result && !result.error">
-        <div class="gp-label">
-          <a-icon type="thunderbolt" />
-          <span>{{ $t('fastAnalysis.nextStep') || '下一步' }}</span>
-        </div>
-        <div class="gp-actions">
-          <a-button type="primary" size="small" @click="$emit('generate-strategy', result)">
-            <a-icon type="robot" />
-            {{ $t('fastAnalysis.generateStrategy') || '生成策略' }}
-          </a-button>
-          <a-button size="small" @click="$emit('go-backtest', result)">
-            <a-icon type="experiment" />
-            {{ $t('fastAnalysis.goBacktest') || '回测验证' }}
-          </a-button>
         </div>
       </div>
 
@@ -200,7 +178,6 @@
         </template>
       </div>
 
-      <!-- 多周期趋势预判 (Collapsible) -->
       <div v-if="trendOutlookBlocks.length || trendOutlookSummaryText" class="trend-outlook-card">
         <div class="trend-outlook-header section-clickable" @click="toggleSection('trendOutlook')">
           <a-icon type="calendar" />
@@ -209,7 +186,7 @@
         </div>
         <div v-show="!sectionCollapsed.trendOutlook">
           <div v-if="trendOutlookSummaryText" class="trend-outlook-summary">
-            {{ trendOutlookSummaryText }}
+            {{ neutralizeDecisionText(trendOutlookSummaryText) }}
           </div>
           <div v-if="trendOutlookBlocks.length" class="trend-outlook-grid">
             <div v-for="row in trendOutlookBlocks" :key="row.key" class="trend-outlook-item">
@@ -289,7 +266,7 @@
               </span>
             </div>
             <div class="crypto-factor-summary__text">
-              {{ result.crypto_factor_summary || '--' }}
+              {{ neutralizeDecisionText(result.crypto_factor_summary || '--') }}
             </div>
             <div v-if="cryptoSignals.length" class="crypto-factor-signals">
               <a-tag v-for="item in cryptoSignals" :key="item.key" :color="item.color">{{ item.label }}</a-tag>
@@ -319,7 +296,7 @@
                 <span>{{ $t('fastAnalysis.technicalAnalysis') }}</span>
                 <a-tag :color="getScoreTagColor(result.scores?.technical)">{{ result.scores?.technical || 50 }}分</a-tag>
               </div>
-              <div class="analysis-card-content">{{ result.detailed_analysis.technical }}</div>
+              <div class="analysis-card-content">{{ neutralizeDecisionText(result.detailed_analysis.technical) }}</div>
             </div>
             <div class="analysis-card fundamental" v-if="result.detailed_analysis.fundamental">
               <div class="analysis-card-header">
@@ -327,7 +304,7 @@
                 <span>{{ $t('fastAnalysis.fundamentalAnalysis') }}</span>
                 <a-tag :color="getScoreTagColor(result.scores?.fundamental)">{{ result.scores?.fundamental || 50 }}分</a-tag>
               </div>
-              <div class="analysis-card-content">{{ result.detailed_analysis.fundamental }}</div>
+              <div class="analysis-card-content">{{ neutralizeDecisionText(result.detailed_analysis.fundamental) }}</div>
             </div>
             <div class="analysis-card sentiment" v-if="result.detailed_analysis.sentiment">
               <div class="analysis-card-header">
@@ -335,7 +312,7 @@
                 <span>{{ $t('fastAnalysis.sentimentAnalysis') }}</span>
                 <a-tag :color="getScoreTagColor(result.scores?.sentiment)">{{ result.scores?.sentiment || 50 }}分</a-tag>
               </div>
-              <div class="analysis-card-content">{{ result.detailed_analysis.sentiment }}</div>
+              <div class="analysis-card-content">{{ neutralizeDecisionText(result.detailed_analysis.sentiment) }}</div>
             </div>
           </div>
         </div>
@@ -355,7 +332,7 @@
                 <span>{{ $t('fastAnalysis.keyReasons') }}</span>
               </div>
               <ul class="detail-list">
-                <li v-for="(reason, idx) in result.reasons" :key="'r-'+idx">{{ reason }}</li>
+                <li v-for="(reason, idx) in result.reasons" :key="'r-'+idx">{{ neutralizeDecisionText(reason) }}</li>
               </ul>
             </div>
             <div class="detail-section risks">
@@ -364,7 +341,7 @@
                 <span>{{ $t('fastAnalysis.risks') }}</span>
               </div>
               <ul class="detail-list">
-                <li v-for="(risk, idx) in result.risks" :key="'k-'+idx">{{ risk }}</li>
+                <li v-for="(risk, idx) in result.risks" :key="'k-'+idx">{{ neutralizeDecisionText(risk) }}</li>
               </ul>
             </div>
           </div>
@@ -448,7 +425,6 @@
               </div>
             </div>
 
-            <!-- 机构风参数表：展示后端已计算的扩展字段 -->
             <div v-if="professionalIndicatorRows.length" class="indicators-pro-wrap">
               <div class="indicators-pro-title">
                 <a-icon type="deployment-unit" />
@@ -557,10 +533,8 @@ export default {
       return this.navTheme === 'dark' || this.navTheme === 'realdark'
     },
     progressPercent () {
-      // 限制小数位数，避免显示过多小数（如 90.20000000001%）
       return Math.round(this.progress * 10) / 10
     },
-    // 根据进度计算当前步骤
     step () {
       if (this.progress < 25) return 1
       if (this.progress < 50) return 2
@@ -590,6 +564,12 @@ export default {
     isCryptoResult () {
       return String(this.result?.market || '').toLowerCase() === 'crypto'
     },
+    decisionDisplayText () {
+      return this.formatDecisionLabel(this.result?.decision)
+    },
+    displaySummary () {
+      return this.neutralizeDecisionText(this.result?.summary || '')
+    },
     decisionClass () {
       if (!this.result) return ''
       const d = this.result.decision
@@ -607,7 +587,7 @@ export default {
     confidenceColor () {
       const c = this.result?.confidence || 50
       if (c >= 70) return '#52c41a'
-      if (c >= 50) return '#1890ff'
+      if (c >= 50) return 'var(--primary-color, #1890ff)'
       return '#faad14'
     },
     consensusBlock () {
@@ -616,7 +596,6 @@ export default {
       if (c.consensus_decision == null && c.consensus_score == null) return null
       return c
     },
-    /** 统一 snake_case / camelCase / 后端扩展字段 */
     tradingPlan () {
       const tp = this.result?.trading_plan || {}
       const entry = tp.entry_price ?? tp.entryPrice
@@ -668,7 +647,6 @@ export default {
       if (d === 'SELL') return this.$t('fastAnalysis.takeProfitHintShort')
       return this.$t('fastAnalysis.takeProfitHint')
     },
-    /** 扩展技术指标行（与后端 market_data_collector 字段对齐） */
     professionalIndicatorRows () {
       const ind = this.result?.indicators || {}
       const rows = []
@@ -837,7 +815,6 @@ export default {
     }
   },
   mounted () {
-    // 双重保险
     if (this.loading) {
       this.startProgressTimer()
     }
@@ -873,16 +850,33 @@ export default {
       return `${Math.round(x * 100)}%`
     },
     formatProgress (value) {
-      // 格式化进度显示，最多显示1位小数
       const num = parseFloat(value) || 0
-      // 如果是整数，不显示小数；否则显示1位小数
       return num % 1 === 0 ? num.toFixed(0) : num.toFixed(1)
     },
-    formatOutlookTrend (trend) {
-      const t = String(trend || 'HOLD').toUpperCase()
-      if (t === 'BUY') return this.$t('fastAnalysis.outlookBull')
-      if (t === 'SELL') return this.$t('fastAnalysis.outlookBear')
+    formatDecisionLabel (decision) {
+      const d = String(decision || 'HOLD').toUpperCase()
+      if (d === 'BUY') return this.$t('fastAnalysis.outlookBull')
+      if (d === 'SELL') return this.$t('fastAnalysis.outlookBear')
       return this.$t('fastAnalysis.outlookNeutral')
+    },
+    neutralizeDecisionText (text) {
+      if (text === undefined || text === null) return ''
+      const buy = this.formatDecisionLabel('BUY')
+      const sell = this.formatDecisionLabel('SELL')
+      const hold = this.formatDecisionLabel('HOLD')
+      return String(text)
+        .replace(/建议\s*BUY/gi, `倾向${buy}`)
+        .replace(/建议\s*SELL/gi, `倾向${sell}`)
+        .replace(/建议\s*HOLD/gi, `倾向${hold}`)
+        .replace(/suggested\s+decision\s+BUY/gi, `outlook ${buy}`)
+        .replace(/suggested\s+decision\s+SELL/gi, `outlook ${sell}`)
+        .replace(/suggested\s+decision\s+HOLD/gi, `outlook ${hold}`)
+        .replace(/\bBUY\b/gi, buy)
+        .replace(/\bSELL\b/gi, sell)
+        .replace(/\bHOLD\b/gi, hold)
+    },
+    formatOutlookTrend (trend) {
+      return this.formatDecisionLabel(trend)
     },
     outlookTrendClass (trend) {
       const t = String(trend || '').toUpperCase()
@@ -907,7 +901,7 @@ export default {
     },
     getScoreColor (score) {
       if (score >= 70) return '#52c41a'
-      if (score >= 50) return '#1890ff'
+      if (score >= 50) return 'var(--primary-color, #1890ff)'
       if (score >= 30) return '#faad14'
       return '#ff4d4f'
     },
@@ -933,22 +927,18 @@ export default {
       if (level === 'low') return 'low-volatility'
       return ''
     },
-    // 翻译技术指标信号
     translateSignal (signal) {
       if (!signal) return '--'
       const key = `fastAnalysis.signal.${signal}`
       const translated = this.$t(key)
-      // 如果翻译键不存在,返回原值
       return translated === key ? signal : translated
     },
-    // 翻译趋势
     translateTrend (trend) {
       if (!trend) return '--'
       const key = `fastAnalysis.trend.${trend}`
       const translated = this.$t(key)
       return translated === key ? trend : translated
     },
-    // 翻译波动性
     translateVolatility (level) {
       if (!level) return '--'
       const key = `fastAnalysis.volatilityLevel.${level}`
@@ -973,7 +963,6 @@ export default {
     },
     async submitFeedback (feedback) {
       if (!this.result?.memory_id) {
-        // memory_id 不存在时提示用户（可能是后端版本旧或存储失败）
         this.$message.warning(this.$t('fastAnalysis.feedbackUnavailable') || '反馈功能暂不可用，请刷新后重试')
         return
       }
@@ -994,32 +983,23 @@ export default {
       }
     },
     startProgressTimer () {
-      // 先清除已有的定时器
       this.stopProgressTimer()
 
-      // 重置状态
       this.progress = 0
       this.elapsedSeconds = 0
 
       const startTime = Date.now()
 
-      // 单一定时器：每100ms更新一次
       this.mainTimer = window.setInterval(() => {
-        // 更新秒数
         this.elapsedSeconds = Math.floor((Date.now() - startTime) / 1000)
 
-        // 更新进度 - 大约12秒走完95%
         if (this.progress < 75) {
-          // 前75%：每100ms增加1% (约7.5秒)
           this.progress = Math.min(this.progress + 1, 75)
         } else if (this.progress < 90) {
-          // 75-90%：每100ms增加0.5% (约3秒)
           this.progress = Math.min(this.progress + 0.5, 90)
         } else if (this.progress < 95) {
-          // 90-95%：每100ms增加0.2% (约2.5秒)
           this.progress = Math.min(this.progress + 0.2, 95)
         }
-        // 95%后停止增长，等待实际完成
       }, 100)
     },
     stopProgressTimer () {
@@ -1110,34 +1090,6 @@ export default {
       .empty-icon { font-size: 56px; color: #ccc; }
       .empty-title { margin-top: 14px; font-size: 17px; font-weight: 700; color: @rpt-text; }
       .empty-hint { margin-top: 6px; color: @rpt-text3; font-size: 13px; }
-    }
-  }
-
-  // ── Golden Path Bar ──
-  .golden-path-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 20px;
-    background: linear-gradient(90deg, color-mix(in srgb, var(--primary-color, #1890ff) 6%, @rpt-surface), @rpt-surface);
-    margin-bottom: 2px;
-    border-left: 3px solid var(--primary-color, #1890ff);
-
-    .gp-label {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--primary-color, #1890ff);
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      .anticon { font-size: 14px; }
-    }
-    .gp-actions {
-      display: flex;
-      gap: 8px;
-      .ant-btn { border-radius: 6px; font-weight: 600; font-size: 12px; }
     }
   }
 
@@ -1562,17 +1514,6 @@ export default {
   background: @dk-bg;
 
   &::-webkit-scrollbar-thumb { background: #333; }
-
-  .golden-path-bar {
-    background: linear-gradient(90deg, color-mix(in srgb, var(--primary-color, #1890ff) 8%, @dk-surface), @dk-surface);
-    border-left-color: var(--primary-color, #1890ff);
-    .gp-label { color: var(--primary-color, #1890ff); }
-    .gp-actions .ant-btn {
-      background: @dk-surface2; border-color: @dk-border; color: @dk-text2;
-      &:hover { border-color: var(--primary-color, #1890ff); color: var(--primary-color, #1890ff); }
-      &.ant-btn-primary { background: var(--primary-color, #1890ff); border-color: var(--primary-color, #1890ff); color: #fff; }
-    }
-  }
 
   .performance-strip {
     background: @dk-surface;

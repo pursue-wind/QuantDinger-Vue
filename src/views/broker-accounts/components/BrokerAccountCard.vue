@@ -1,9 +1,9 @@
 <template>
   <a-spin :spinning="loading">
-    <div v-if="!loading && (!info || isEmpty)" class="bp-empty">
+    <div v-if="!loading && (!info || isEmpty)" class="bp-empty" :class="{ 'theme-dark': isDarkTheme }">
       <a-icon type="inbox" /> <span>{{ $t('brokerAccounts.noAccount') }}</span>
     </div>
-    <div v-else-if="info" class="account-grid">
+    <div v-else-if="info" class="account-grid" :class="{ 'theme-dark': isDarkTheme }">
       <div
         v-for="metric in metrics"
         :key="metric.key"
@@ -74,15 +74,7 @@ export default {
           { key: 'account', label: this.$t('brokerAccounts.kpi.account'), value: String(i.account || i.AccountCode || '--') }
         ]
       }
-      // mt5
-      return [
-        { key: 'balance', label: this.$t('brokerAccounts.kpi.balance'), value: money(i.balance, ccy) },
-        { key: 'equity', label: this.$t('brokerAccounts.kpi.equity'), value: money(i.equity, ccy) },
-        { key: 'margin', label: this.$t('brokerAccounts.kpi.margin'), value: money(i.margin, ccy) },
-        { key: 'free', label: this.$t('brokerAccounts.kpi.freeMargin'), value: money(i.margin_free, ccy), tone: 'accent' },
-        { key: 'leverage', label: this.$t('brokerAccounts.kpi.leverage'), value: i.leverage ? `1:${i.leverage}` : '--' },
-        { key: 'profit', label: this.$t('brokerAccounts.kpi.openPnl'), value: money(i.profit, ccy), tone: num(i.profit) >= 0 ? 'positive' : 'negative' }
-      ]
+      return []
     }
   },
   mounted () {
@@ -134,13 +126,46 @@ export default {
 }
 .metric-card.positive .metric-value { color: #389e0d; }
 .metric-card.negative .metric-value { color: #cf1322; }
-.metric-card.accent .metric-value { color: #1890ff; }
+.metric-card.accent .metric-value { color: var(--primary-color, #1890ff); }
 .metric-sub { margin-top: 4px; font-size: 11px; color: #8c8c8c; }
+.account-grid.theme-dark {
+  .metric-card {
+    background: #181818;
+    border-color: #303030;
+
+    &.accent {
+      background: color-mix(in srgb, var(--primary-color, #1890ff) 10%, #181818);
+      border-color: color-mix(in srgb, var(--primary-color, #1890ff) 45%, transparent);
+    }
+
+    &.positive {
+      background: color-mix(in srgb, #52c41a 9%, #181818);
+      border-color: rgba(82, 196, 26, 0.35);
+    }
+
+    &.negative {
+      background: color-mix(in srgb, #f5222d 9%, #181818);
+      border-color: rgba(245, 34, 45, 0.35);
+    }
+  }
+
+  .metric-label,
+  .metric-sub {
+    color: rgba(255, 255, 255, 0.5);
+  }
+
+  .metric-value {
+    color: rgba(255, 255, 255, 0.9);
+  }
+}
 .bp-empty {
   padding: 32px;
   text-align: center;
   color: #8c8c8c;
   font-size: 13px;
   i { font-size: 22px; display: block; margin-bottom: 8px; }
+}
+.bp-empty.theme-dark {
+  color: rgba(255, 255, 255, 0.5);
 }
 </style>

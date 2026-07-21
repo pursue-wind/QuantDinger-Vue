@@ -1,12 +1,11 @@
 <template>
-  <div ref="chartRootEl" class="chart-left" :class="{ 'theme-dark': chartTheme === 'dark' }">
+  <div ref="chartRootEl" class="chart-left" :class="{ 'theme-dark': chartTheme === 'dark', 'chart-left--full': fullWidth }">
     <div class="chart-wrapper">
-      <!-- 画线工具工具栏 -->
       <div class="drawing-toolbar">
         <a-tooltip
           v-for="tool in drawingTools"
           :key="tool.name"
-          :title="tool.hint ? `${tool.title} — ${tool.hint}` : tool.title"
+          :title="tool.hint ? `${tool.title} - ${tool.hint}` : tool.title"
           placement="right"
         >
           <div
@@ -24,9 +23,7 @@
           </div>
         </a-tooltip>
       </div>
-      <!-- 图表内容区域 -->
       <div class="chart-content-area">
-        <!-- 指标工具栏 -->
         <div class="indicator-toolbar">
           <div
             v-for="indicator in indicatorButtons"
@@ -83,10 +80,13 @@
         ></canvas>
       </div>
 
-      <div v-if="loading" class="chart-overlay">
+      <div v-if="loading && !klineData.length" class="chart-overlay">
         <a-spin size="large">
           <a-icon slot="indicator" type="loading" style="font-size: 24px; color: #13c2c2" spin />
         </a-spin>
+      </div>
+      <div v-else-if="loading" class="chart-refresh-indicator" aria-live="polite">
+        <a-spin size="small" />
       </div>
 
       <div v-if="error" class="chart-overlay">
@@ -99,7 +99,6 @@
         </div>
       </div>
 
-      <!-- Pyodide 加载失败提示 -->
       <div v-if="pyodideLoadFailed" class="chart-overlay pyodide-warning">
         <div class="warning-box">
           <a-icon type="warning" style="font-size: 32px; color: #faad14; margin-bottom: 12px" />
@@ -108,10 +107,9 @@
         </div>
       </div>
 
-      <!-- 初始提示蒙版 -->
       <div v-if="!symbol && !loading && !error && !pyodideLoadFailed" class="chart-overlay initial-hint">
         <div class="hint-box">
-          <a-icon type="line-chart" style="font-size: 48px; color: #1890ff; margin-bottom: 16px" />
+          <a-icon type="line-chart" style="font-size: 48px; color: var(--primary-color, #1890ff); margin-bottom: 16px" />
           <div class="hint-title">{{ $t('dashboard.indicator.hint.selectSymbol') }}</div>
           <div class="hint-desc">{{ $t('dashboard.indicator.hint.selectSymbolDesc') }}</div>
         </div>
@@ -200,6 +198,18 @@ export default {
       type: String,
       default: ''
     },
+    exchangeId: {
+      type: String,
+      default: ''
+    },
+    marketType: {
+      type: String,
+      default: 'spot'
+    },
+    instrumentId: {
+      type: String,
+      default: ''
+    },
     timeframe: {
       type: String,
       default: '1H'
@@ -216,6 +226,18 @@ export default {
       type: Boolean,
       default: false
     },
+    fullWidth: {
+      type: Boolean,
+      default: false
+    },
+    initialBeforeTime: {
+      type: [Number, String],
+      default: null
+    },
+    initialLimit: {
+      type: Number,
+      default: null
+    },
     userId: {
       type: Number,
       default: null
@@ -223,27 +245,26 @@ export default {
   },
   emits: ['retry', 'price-change', 'load', 'indicator-toggle', 'indicators-updated'],
   setup (props, { emit }) {
-    // K线数据
     const klineData = shallowRef([])
     const loading = ref(false)
     const error = ref(null)
     const loadingHistory = ref(false)
     const hasMoreHistory = ref(true)
-    // 用于追踪正在进行的加载请求，防止重复请求
     let loadingHistoryPromise = null
-    // 标记图表是否已初始化完成，避免初始化时触发加载
+    let loadGeneration = 0
+    let activeLoadContextKey = ''
+    let lastHistoryBeforeTimestamp = null
+    let lastHistoryLoadAt = 0
+    let suppressHistoryRangeUntil = 0
     const chartInitialized = ref(false)
 
-    // 图表实例
     const chartRef = shallowRef(null)
     const chartTheme = ref(props.theme || 'light')
-    /** 父容器高度变化（如指标 IDE 拖拽分割条）不会触发 window.resize，需 ResizeObserver 调 chart.resize */
     let chartResizeObserver = null
     let chartResizeRafId = null
-    /** 成交量副图：VOL 只能创建一次；onDataReady/resize 仅做 layout，否则会叠很多层 VOL */
     let volEnsureRafId = null
     let volPaneEnsured = false
-    const VOL_PANE_OPTIONS = { height: 96, minHeight: 52, dragEnabled: true }
+    const VOL_PANE_OPTIONS = { height: 112, minHeight: 64, dragEnabled: true }
     const syncVolumePaneLayout = () => {
       if (!chartRef.value) return
       if (!volPaneEnsured && typeof chartRef.value.createIndicator === 'function') {
@@ -269,34 +290,62 @@ export default {
     }
 
     const wmCanvasRef = ref(null)
-    /** 用于全屏时 Modal 挂到与 K 线同一全屏子树（见 chartModalGetContainer） */
     const chartRootEl = ref(null)
     let _wmTimer = null
     let _wmObserver = null
 
-    // 实时更新设置
     const realtimeTimer = ref(null)
     const realtimeInterval = ref(5000)
-    /** 避免实时请求堆叠（上一轮未完成又触发下一轮会加重闪烁） */
     const realtimeFetchInFlight = ref(false)
+    let restPollingKickTimer = null
+    let realtimeResyncTimer = null
     let realtimeChartRafId = null
-    /** WebSocket 实时推送实例（加密市场直连交易所 WS） */
     let wsClient = null
     const wsActive = ref(false)
+    let wsStaleTimer = null
     let _cachedExchangeId = null
     let _exchangeIdTs = 0
     let _realtimeGeneration = 0
-    /** 价格条节流：避免父组件因 price-change 频繁重绘 */
     const lastPriceEmitSig = ref('')
 
-    /** 当前标的的价格精度（小数位数），根据K线数据自动推算 */
     const pricePrecision = ref(2)
 
-    /**
-     * 根据一组K线数据自动推算合理的价格精度。
-     * 策略：取 close 价格中有效小数位数最多的那个，再额外 +1 保留余量，
-     * 同时确保小范围价差（如 0.15678 vs 0.15701）不被抹平。
-     */
+    const HISTORY_LOAD_COOLDOWN_MS = 900
+    const MIN_INITIAL_KLINE_LIMIT = 480
+    const MAX_INITIAL_KLINE_LIMIT = 900
+    const HISTORY_PAGE_LIMIT = 500
+    const marketRequestParams = (extra = {}) => ({
+      market: props.market,
+      symbol: props.symbol,
+      timeframe: props.timeframe,
+      exchange_id: props.exchangeId || undefined,
+      market_type: props.marketType || undefined,
+      instrument_id: props.instrumentId || undefined,
+      ...extra
+    })
+
+    const clampNumber = (value, min, max) => Math.max(min, Math.min(max, value))
+
+    const estimateVisibleBarCount = () => {
+      const container = document.getElementById('kline-chart-container')
+      const width = container && container.clientWidth ? container.clientWidth : (window.innerWidth || 1280)
+      return clampNumber(Math.ceil(width / 8), 120, 260)
+    }
+
+    const getInitialKlineLimit = () => {
+      const requestedLimit = Number(props.initialLimit)
+      if (Number.isFinite(requestedLimit) && requestedLimit > 0) {
+        return clampNumber(Math.round(requestedLimit), 120, 1000)
+      }
+      return clampNumber(estimateVisibleBarCount() * 3, MIN_INITIAL_KLINE_LIMIT, MAX_INITIAL_KLINE_LIMIT)
+    }
+
+    const getInitialBeforeTime = () => {
+      const requestedTime = Number(props.initialBeforeTime)
+      if (!Number.isFinite(requestedTime) || requestedTime <= 0) return undefined
+      return Math.floor(requestedTime > 100000000000 ? requestedTime / 1000 : requestedTime)
+    }
+
     const calcPricePrecision = (data) => {
       if (!data || data.length === 0) return 2
 
@@ -314,7 +363,6 @@ export default {
         }
       }
 
-      // 另一个视角：最小价差。如果 high-low 相对于价格非常小，需要更多小数位
       let minSpread = Infinity
       for (let i = 0; i < sample.length; i++) {
         const spread = sample[i].high - sample[i].low
@@ -322,49 +370,195 @@ export default {
       }
       let spreadDecimals = 2
       if (minSpread < Infinity && minSpread > 0) {
-        // 需要多少位才能区分这个最小价差？至少让它显示为非零
         spreadDecimals = Math.ceil(-Math.log10(minSpread)) + 2
       }
 
       const result = Math.max(maxDecimals, spreadDecimals, 2)
-      return Math.min(result, 10) // 上限 10 位
+      return Math.min(result, 10)
     }
 
-    /** 用当前精度格式化价格 */
     const formatPrice = (v) => {
       return (Number(v) || 0).toFixed(pricePrecision.value)
     }
 
-    // 指标刷新锁：避免实时定时器触发时 updateIndicators 重入（Python 指标可能较慢）
     const indicatorsUpdating = ref(false)
-    // 指标刷新节流：K线/价格可高频刷新，但指标计算可以低频刷新（默认 10s）
-    const indicatorRefreshInterval = ref(10000)
-    const lastIndicatorRefreshTs = ref(0)
+    const indicatorsUpdateQueued = ref(false)
+    const lastRealtimeIndicatorBarTs = ref(null)
+    let indicatorRenderSeq = 0
 
-    // K线刷新很频繁时，指标计算不必同步频率；这里做节流（并且有重入锁）。
     const maybeUpdateIndicators = (force = false) => {
-      if (!chartRef.value) return
-      const now = Date.now()
-      const iv = Number(indicatorRefreshInterval.value || 10000)
-      if (force || !lastIndicatorRefreshTs.value || (now - lastIndicatorRefreshTs.value) >= iv) {
-        lastIndicatorRefreshTs.value = now
-        updateIndicators()
+      if (!chartRef.value || !klineData.value.length) return
+      const latestBar = klineData.value[klineData.value.length - 1]
+      const latestBarTs = Number(latestBar && latestBar.timestamp)
+      if (!force && Number.isFinite(latestBarTs) && lastRealtimeIndicatorBarTs.value === latestBarTs) return
+      lastRealtimeIndicatorBarTs.value = Number.isFinite(latestBarTs) ? latestBarTs : null
+      updateIndicators()
+    }
+
+    const isCryptoMarket = () => {
+      const m = (props.market || '').toLowerCase()
+      return m === 'crypto' || m === '' || m === 'cryptocurrency'
+    }
+
+    const getRealtimePollingInterval = () => {
+      const tf = String(props.timeframe || '1H')
+      const cryptoMap = {
+        '1m': 5000,
+        '3m': 8000,
+        '5m': 10000,
+        '15m': 15000,
+        '30m': 30000,
+        '1H': 30000,
+        '4H': 45000,
+        '1D': 60000,
+        '1W': 60000
+      }
+      const marketDataMap = {
+        '1m': 15000,
+        '3m': 15000,
+        '5m': 20000,
+        '15m': 30000,
+        '30m': 45000,
+        '1H': 60000,
+        '4H': 60000,
+        '1D': 60000,
+        '1W': 60000
+      }
+      const map = isCryptoMarket() ? cryptoMap : marketDataMap
+      return map[tf] || (isCryptoMarket() ? 30000 : 60000)
+    }
+
+    const TIMEFRAME_MS = {
+      '1m': 60 * 1000,
+      '3m': 3 * 60 * 1000,
+      '5m': 5 * 60 * 1000,
+      '15m': 15 * 60 * 1000,
+      '30m': 30 * 60 * 1000,
+      '1H': 60 * 60 * 1000,
+      '4H': 4 * 60 * 60 * 1000,
+      '1D': 24 * 60 * 60 * 1000,
+      '1W': 7 * 24 * 60 * 60 * 1000
+    }
+
+    const getTimeframeMs = (tf = props.timeframe) => TIMEFRAME_MS[String(tf || '1H')] || 0
+
+    const normalizeTimestampMs = (value) => {
+      let timeValue = value
+      if (typeof timeValue === 'string') {
+        timeValue = parseInt(timeValue, 10)
+      }
+      if (!Number.isFinite(timeValue)) return null
+      if (timeValue < 1e10) {
+        timeValue = timeValue * 1000
+      }
+      return timeValue
+    }
+
+    const alignKlineTimestampMs = (value, tf = props.timeframe) => {
+      const ts = normalizeTimestampMs(value)
+      if (!ts) return null
+      const key = String(tf || '1H')
+      const interval = getTimeframeMs(key)
+      if (!interval) return ts
+      if (key === '1D') {
+        const d = new Date(ts)
+        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+      }
+      if (key === '1W') {
+        const d = new Date(ts)
+        const utcDay = d.getUTCDay()
+        const daysFromMonday = (utcDay + 6) % 7
+        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - daysFromMonday * TIMEFRAME_MS['1D']
+      }
+      return Math.floor(ts / interval) * interval
+    }
+
+    const mergeKlineBar = (base, incoming, timestamp = base && base.timestamp) => {
+      if (!base) return incoming
+      if (!incoming) return base
+      return {
+        timestamp,
+        open: Number.isFinite(Number(base.open)) ? Number(base.open) : Number(incoming.open),
+        high: Math.max(Number(base.high), Number(incoming.high)),
+        low: Math.min(Number(base.low), Number(incoming.low)),
+        close: Number(incoming.close),
+        volume: Math.max(Number(base.volume || 0), Number(incoming.volume || 0))
       }
     }
 
-    // 已添加的指标 ID 列表（用于清理）
+    const normalizeKlineSequence = (bars) => {
+      if (!Array.isArray(bars) || bars.length === 0) return []
+      const byTimestamp = new Map()
+      bars
+        .filter(item => item && item.timestamp && !isNaN(item.open) && !isNaN(item.high) && !isNaN(item.low) && !isNaN(item.close))
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .forEach(item => {
+          const existing = byTimestamp.get(item.timestamp)
+          byTimestamp.set(item.timestamp, existing ? mergeKlineBar(existing, item, item.timestamp) : item)
+        })
+      return Array.from(byTimestamp.values()).sort((a, b) => a.timestamp - b.timestamp)
+    }
+
+    const isRealtimeAppendGapSuspicious = (prevTimestamp, nextTimestamp) => {
+      const prev = Number(prevTimestamp)
+      const next = Number(nextTimestamp)
+      const interval = getTimeframeMs()
+      if (!interval || !Number.isFinite(prev) || !Number.isFinite(next) || next <= prev) return false
+      const maxIntervals = isCryptoMarket() ? 3 : 80
+      return (next - prev) > interval * maxIntervals
+    }
+
+    const scheduleRealtimeKlineResync = () => {
+      if (realtimeResyncTimer || loading.value) return
+      realtimeResyncTimer = setTimeout(() => {
+        realtimeResyncTimer = null
+        if (props.symbol && props.realtimeEnabled) {
+          loadKlineData(true)
+        }
+      }, 300)
+    }
+
     const addedIndicatorIds = ref([])
-    // 指标信号 overlay（updateIndicators 刷新时会清除）
     const addedSignalOverlayIds = ref([])
-    // 回测成交/信号 overlay（与指标信号分开，避免被 updateIndicators 清掉）
     const addedBacktestOverlayIds = ref([])
-    // 已添加的画线 overlay ID 列表（用于清理和管理）
     const addedDrawingOverlayIds = ref([])
-    // 当前激活的画线工具
     const activeDrawingTool = ref(null)
     let shiftMeasurePointerDownHandler = null
 
-    // 画线工具定义（使用 computed 实现多语言支持）
+    const removeSignalOverlayBatch = (ids) => {
+      const inst = chartRef.value
+      if (!inst || !Array.isArray(ids) || ids.length === 0) return
+      ids.forEach(overlayId => {
+        try {
+          if (typeof inst.removeOverlay === 'function') {
+            inst.removeOverlay(overlayId)
+          } else if (typeof inst.removeOverlayById === 'function') {
+            inst.removeOverlayById(overlayId)
+          }
+        } catch (err) {
+        }
+      })
+    }
+
+    const removeIndicatorBatch = (items) => {
+      const inst = chartRef.value
+      if (!inst || !Array.isArray(items) || items.length === 0) return
+      items.forEach(info => {
+        try {
+          const name = typeof info === 'string' ? info : info.name
+          const paneId = typeof info === 'string' ? undefined : info.paneId
+          if (!name) return
+          if (paneId) {
+            inst.removeIndicator(paneId, name)
+          } else {
+            inst.removeIndicator('candle_pane', name)
+            inst.removeIndicator(name)
+          }
+        } catch (err) {
+        }
+      })
+    }
+
     const { proxy } = getCurrentInstance()
 
     const drawingTools = computed(() => [
@@ -385,11 +579,10 @@ export default {
       { name: 'fibonacciLine', title: proxy.$t('dashboard.indicator.drawing.fibonacciLine'), icon: 'rise' }
     ])
 
-    // 指标按钮定义
     const indicatorButtons = ref([
       {
         id: 'sma',
-        name: 'SMA (简单移动平均)',
+        name: 'SMA',
         shortName: 'SMA',
         type: 'line',
         defaultParams: { length: 20 },
@@ -397,7 +590,7 @@ export default {
       },
       {
         id: 'ema',
-        name: 'EMA (指数移动平均)',
+        name: 'EMA',
         shortName: 'EMA',
         type: 'line',
         defaultParams: { length: 20 },
@@ -405,7 +598,7 @@ export default {
       },
       {
         id: 'rsi',
-        name: 'RSI (相对强弱)',
+        name: 'RSI',
         shortName: 'RSI',
         type: 'line',
         defaultParams: { length: 14 },
@@ -425,7 +618,7 @@ export default {
       },
       {
         id: 'bb',
-        name: '布林带 (Bollinger Bands)',
+        name: 'Bollinger Bands',
         shortName: 'BB',
         type: 'band',
         defaultParams: { length: 20, mult: 2 },
@@ -436,7 +629,7 @@ export default {
       },
       {
         id: 'atr',
-        name: 'ATR (平均真实波幅)',
+        name: 'ATR',
         shortName: 'ATR',
         type: 'line',
         defaultParams: { period: 14 },
@@ -444,7 +637,7 @@ export default {
       },
       {
         id: 'cci',
-        name: 'CCI (商品通道指数)',
+        name: 'CCI',
         shortName: 'CCI',
         type: 'line',
         defaultParams: { length: 20 },
@@ -452,7 +645,7 @@ export default {
       },
       {
         id: 'williams',
-        name: 'Williams %R (威廉指标)',
+        name: 'Williams %R',
         shortName: 'W%R',
         type: 'line',
         defaultParams: { length: 14 },
@@ -460,7 +653,7 @@ export default {
       },
       {
         id: 'mfi',
-        name: 'MFI (资金流量指标)',
+        name: 'MFI',
         shortName: 'MFI',
         type: 'line',
         defaultParams: { length: 14 },
@@ -468,16 +661,16 @@ export default {
       },
       {
         id: 'adx',
-        name: 'ADX (平均趋向指数)',
+        name: 'ADX',
         shortName: 'ADX',
         type: 'adx',
         defaultParams: { length: 14 },
         paramSchema: [{ key: 'length', labelKey: 'indicatorIde.editor.period', type: 'number', min: 1, max: 200, step: 1 }]
       },
-      { id: 'obv', name: 'OBV (能量潮)', shortName: 'OBV', type: 'line', defaultParams: {}, paramSchema: [] },
+      { id: 'obv', name: 'OBV', shortName: 'OBV', type: 'line', defaultParams: {}, paramSchema: [] },
       {
         id: 'adosc',
-        name: 'ADOSC (积累/派发振荡器)',
+        name: 'ADOSC',
         shortName: 'ADOSC',
         type: 'line',
         defaultParams: { fast: 3, slow: 10 },
@@ -486,10 +679,10 @@ export default {
           { key: 'slow', labelKey: 'indicatorIde.editor.slowLine', type: 'number', min: 2, max: 200, step: 1 }
         ]
       },
-      { id: 'ad', name: 'AD (积累/派发线)', shortName: 'AD', type: 'line', defaultParams: {}, paramSchema: [] },
+      { id: 'ad', name: 'AD', shortName: 'AD', type: 'line', defaultParams: {}, paramSchema: [] },
       {
         id: 'kdj',
-        name: 'KDJ (随机指标)',
+        name: 'KDJ',
         shortName: 'KDJ',
         type: 'line',
         defaultParams: { period: 9, k: 3, d: 3 },
@@ -532,7 +725,7 @@ export default {
     const normalizeIndicatorStyle = (style = {}, fallbackColor = '') => {
       const lineWidth = Math.max(1, Math.min(6, parseInt(style.lineWidth, 10) || 2))
       return {
-        color: String(style.color || fallbackColor || '').trim() || fallbackColor || '#1890ff',
+        color: String(style.color || fallbackColor || '').trim() || fallbackColor || 'var(--primary-color, #1890ff)',
         lineWidth
       }
     }
@@ -621,7 +814,6 @@ export default {
       return chartTheme.value === 'dark' ? 'indicator-editor-modal indicator-editor-modal--dark' : 'indicator-editor-modal'
     })
 
-    /** 浏览器全屏时 ant Modal 默认挂 body 会不可见；若当前全屏元素包含本图表根则挂到该元素上 */
     const chartModalGetContainer = () => {
       try {
         const root = chartRootEl.value
@@ -637,18 +829,15 @@ export default {
         : proxy.$t('indicatorIde.editor.editParams')
     })
 
-    // 检查指标是否激活
     const isIndicatorActive = (indicatorId) => {
       return props.activeIndicators.some(ind => ind.id === indicatorId)
     }
 
-    // 选择画线工具
     const selectDrawingTool = (toolName) => {
       if (!chartRef.value) {
         return
       }
 
-      // 工具名称映射（UI 工具名 -> klinecharts 内部覆盖物名称）
       const toolMap = {
         line: 'segment',
         horizontalLine: 'horizontalStraightLine',
@@ -664,12 +853,8 @@ export default {
 
       const overlayName = toolMap[toolName] || toolName
 
-      // 如果点击的是当前激活的工具，则取消激活
       if (activeDrawingTool.value === toolName) {
         activeDrawingTool.value = null
-        // 取消当前的绘制模式
-        // KLineChart 没有直接的 "cancelDrawing" API，通常移除最后一个未完成的覆盖物
-        // 或者通过 overrideOverlay(null) 来取消正在进行的动作（如果支持）
         try {
           if (typeof chartRef.value.overrideOverlay === 'function') {
             chartRef.value.overrideOverlay(null)
@@ -679,12 +864,9 @@ export default {
         return
       }
 
-      // 激活新的画线工具
       activeDrawingTool.value = toolName
 
       try {
-        // klinecharts v9：overrideOverlay 只更新已存在的覆盖物，不会进入绘制模式。
-        // 自定义 priceRangeMeasure 与内置工具一样，用 createOverlay（无 points）即可进入逐步取点绘制。
         const overlayConfig = {
           name: overlayName,
           lock: false,
@@ -708,12 +890,10 @@ export default {
       }
     }
 
-    // 清除所有画线
     const clearAllDrawings = () => {
       if (!chartRef.value) return
 
       try {
-        // 移除所有已添加的画线覆盖物
         addedDrawingOverlayIds.value.forEach(overlayId => {
           try {
             if (typeof chartRef.value.removeOverlay === 'function') {
@@ -727,7 +907,6 @@ export default {
         addedDrawingOverlayIds.value = []
         activeDrawingTool.value = null
 
-        // 取消当前的绘制模式
         if (typeof chartRef.value.overrideOverlay === 'function') {
           chartRef.value.overrideOverlay(null)
         }
@@ -735,22 +914,19 @@ export default {
       }
     }
 
-    // 切换指标显示/隐藏
     const toggleIndicator = (indicator) => {
       const isActive = isIndicatorActive(indicator.id)
 
       if (isActive) {
-        // 移除指标
         emit('indicator-toggle', {
           action: 'remove',
           indicator: { id: indicator.id }
         })
       } else {
-        // 添加指标
         const indicatorToAdd = {
           ...indicator,
           params: { ...indicator.defaultParams },
-          calculate: null // calculate 函数在 updateIndicators 中通过 id 判断
+          calculate: null
         }
         emit('indicator-toggle', {
           action: 'add',
@@ -858,8 +1034,6 @@ export default {
       closeIndicatorEditor()
     }
 
-    // Pyodide 通过 Web Worker 单例运行（src/services/pyodide）。
-    // 这里只接 ready/loading/failed 状态用于模板；执行通过 pyodideRunStrategy。
     const {
       ready: pythonReady,
       loading: loadingPython,
@@ -869,7 +1043,6 @@ export default {
       runStrategy: pyodideRunStrategy
     } = usePyodide()
 
-    // 主题配置
     const themeConfig = computed(() => {
       if (chartTheme.value === 'dark') {
         return {
@@ -907,14 +1080,13 @@ export default {
           splitAreaColor: ['rgba(250,250,250,0.05)', 'rgba(200,200,200,0.02)'],
           dataZoomBorder: '#e8e8e8',
           dataZoomFiller: 'rgba(24, 144, 255, 0.15)',
-          dataZoomHandle: '#1890ff',
+          dataZoomHandle: 'var(--primary-color, #1890ff)',
           dataZoomText: '#999',
           dataZoomBg: '#f0f2f5'
         }
       }
     })
 
-    // 根据主题获取指标颜色
     const getIndicatorColor = (idx) => {
       if (chartTheme.value === 'dark') {
         return ['#13c2c2', '#e040fb', '#ffeb3b', '#00e676', '#ff6d00', '#9c27b0'][idx % 6]
@@ -923,24 +1095,62 @@ export default {
       }
     }
 
-    // Pyodide 初始化 / 执行已迁移到 src/services/pyodide。
-    // 进入本组件时触发 prewarm（fire-and-forget），首次 runStrategy 也会兜底 ensureReady。
+    const castPythonParamValue = (rawValue, type) => {
+      const paramType = String(type || '').toLowerCase()
+      if (paramType === 'bool') {
+        return ['true', '1', 'yes', 'on'].includes(String(rawValue).toLowerCase())
+      }
+      if (paramType === 'int') {
+        const num = Number(rawValue)
+        return Number.isFinite(num) ? Math.trunc(num) : rawValue
+      }
+      if (paramType === 'float') {
+        const num = Number(rawValue)
+        return Number.isFinite(num) ? num : rawValue
+      }
+      return String(rawValue)
+    }
 
+    const extractPythonParamDefaults = (code) => {
+      const defaults = {}
+      if (!code || typeof code !== 'string') return defaults
+      const paramRe = /^\s*#\s*@param\s+(\w+)\s+(int|float|bool|str|string)\s+(\S+)/i
+      for (const rawLine of code.split('\n')) {
+        const match = rawLine.match(paramRe)
+        if (!match) continue
+        defaults[match[1]] = castPythonParamValue(match[3], match[2])
+      }
+      return defaults
+    }
 
-    // ========== Python 代码解析 ==========
-    // 解析 Python 代码，提取参数信息
+    const resolvePythonIndicatorParams = (indicator = {}) => {
+      const code = indicator.code || indicator.userCode || ''
+      const declaredDefaults = extractPythonParamDefaults(code)
+      const explicitParams = indicator.params && typeof indicator.params === 'object'
+        ? indicator.params
+        : {}
+      const snakeParams = indicator.indicator_params && typeof indicator.indicator_params === 'object'
+        ? indicator.indicator_params
+        : {}
+      const camelParams = indicator.indicatorParams && typeof indicator.indicatorParams === 'object'
+        ? indicator.indicatorParams
+        : {}
+      return {
+        ...declaredDefaults,
+        ...snakeParams,
+        ...camelParams,
+        ...explicitParams
+      }
+    }
+
     const parsePythonStrategy = (code) => {
       if (!code || typeof code !== 'string') {
         return null
       }
 
       try {
-        // 简单的参数提取：查找类似 @param 或 #param 的注释，或者函数参数
-        // 提取可能的参数
-        const params = {}
+        const params = extractPythonParamDefaults(code)
 
-        // 尝试从代码中提取参数（如果有的话）
-        // 例如：查找类似 span=144 这样的参数
         const paramMatches = code.match(/(\w+)\s*=\s*(\d+\.?\d*)/g)
         if (paramMatches) {
           paramMatches.forEach(match => {
@@ -955,14 +1165,12 @@ export default {
           })
         }
 
-        // 返回解析结果
         return {
           params: params,
-          plots: [], // 从代码中无法直接提取 plots，需要在执行时确定
+          plots: [],
           success: true
         }
       } catch (err) {
-        // 即使解析失败，也返回一个基本对象，允许执行
         return {
           params: {},
           plots: [],
@@ -971,20 +1179,16 @@ export default {
       }
     }
 
-    // ========== Python 执行引擎 ==========
-    // 实际运行在 Web Worker 内，主线程不被阻塞；策略 Python wrapper 集中在
-    // src/services/pyodide/pyodide.worker.js 的 STRATEGY_WRAPPER 内维护。
     const executePythonStrategy = async (userCode, klineData, params = {}, indicatorInfo = {}) => {
       try {
         await ensurePyodideReady()
       } catch (err) {
-        throw new Error('Python 引擎未就绪，请等待加载完成')
+        throw new Error('Python engine is not ready yet. Please try again after it finishes loading.')
       }
 
       try {
         const finalCode = userCode
 
-        // 数据归一化：兼容 internal(time) / KLineChart(timestamp) 两种字段名，统一为秒级 time。
         const rawData = klineData.map(item => {
           let timeValue = item.timestamp || item.time
           if (timeValue < 1e10) timeValue = timeValue * 1000
@@ -998,36 +1202,31 @@ export default {
           }
         })
 
-        // 通过 Worker 跨线程执行；comlink 走结构化克隆，无需 JSON 字符串拼接 / 转义。
         const resultJson = await pyodideRunStrategy({
           userCode: finalCode,
           rawData,
           params: params || {}
         })
 
-        // 检查返回结果
         if (!resultJson || typeof resultJson !== 'string') {
-          throw new Error(`Python 代码执行后未返回有效的 JSON 字符串，返回类型: ${typeof resultJson}`)
+          throw new Error(`Python execution did not return a valid JSON string. Return type: ${typeof resultJson}`)
         }
 
         let result
         try {
           result = JSON.parse(resultJson)
         } catch (parseError) {
-          throw new Error(`JSON 解析失败: ${parseError.message}。可能是数据中包含 NaN 或其他无效值。`)
+          throw new Error(`Failed to parse Python JSON output: ${parseError.message}. Check for NaN or unsupported values.`)
         }
 
-        // 4. 验证和格式化输出
         if (!result) {
           return { plots: [], signals: [], calculatedVars: {} }
         }
 
-        // 确保 plots 存在且为数组
         if (!result.plots || !Array.isArray(result.plots)) {
           result.plots = []
         }
 
-        // 5. 处理每个 plot 的数据，将 NaN 转换为 null
         result.plots = result.plots.map(plot => {
           if (plot.data && Array.isArray(plot.data)) {
             plot.data = plot.data.map(val => {
@@ -1040,7 +1239,6 @@ export default {
           return plot
         })
 
-        // 6. 处理 signals（如果有）
         if (result.signals && Array.isArray(result.signals)) {
           result.signals = result.signals.map(signal => {
             if (signal.data && Array.isArray(signal.data)) {
@@ -1055,35 +1253,283 @@ export default {
           })
         }
 
-        // 7. 确保 calculatedVars 存在
         if (!result.calculatedVars) {
           result.calculatedVars = {}
         }
 
         return result
       } catch (err) {
-        throw new Error(`Python 执行失败: ${err.message}`)
+        throw new Error(`Python execution failed: ${err.message}`)
       }
     }
 
-    // --- 指标计算函数：见 @/utils/technicalIndicators.js ---
-    // ========== 注册自定义信号 Overlay (Signal Tag) ==========
-    // 这是一个能够绘制 "圆点 + 带背景色文字框" 的自定义覆盖物
-// ========== 注册自定义信号 Overlay (Signal Tag) ==========
+const withAlpha = (color, alpha) => {
+  const hex = String(color || '').replace('#', '')
+  if (!/^[0-9a-fA-F]{6}$/.test(hex)) return color
+  const r = parseInt(hex.slice(0, 2), 16)
+  const g = parseInt(hex.slice(2, 4), 16)
+  const b = parseInt(hex.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+const isSolidHexColor = (color) => /^#?[0-9a-fA-F]{6}$/.test(String(color || '').trim())
+
+const resolveLayerColor = (color, fallback, alpha) => {
+  const raw = String(color || '').trim()
+  const base = raw || fallback
+  if (isSolidHexColor(base)) return withAlpha(base, alpha)
+  if (/^rgba?\(/i.test(base)) return base
+  return withAlpha(fallback, alpha)
+}
+
+const measureLayerText = (text, fontSize = 10, min = 40, max = 140) => {
+  const raw = String(text || '')
+  const width = raw.split('').reduce((acc, char) => acc + (char.charCodeAt(0) > 255 ? fontSize : fontSize * 0.58), 0)
+  return Math.max(min, Math.min(max, width + 18))
+}
+
+const normalizeCompactBacktestMarkerText = (text, side) => {
+  const raw = String(text || '').trim()
+  const lower = raw.toLowerCase()
+  if (lower.includes('liquid')) return 'LQ'
+  if (lower.includes('trailing')) return 'TR'
+  if (lower.includes('profit') || lower.includes('tp')) return 'TP'
+  if (lower.includes('stop') || lower.includes('sl')) return 'SL'
+  if (lower.includes('open long')) return 'L'
+  if (lower.includes('open short')) return 'S'
+  if (lower.includes('close long')) return 'XL'
+  if (lower.includes('close short')) return 'XS'
+  if (lower.includes('signal')) return side === 'buy' ? 'L?' : 'S?'
+  if (/^[A-Za-z0-9?+]{1,4}$/.test(raw)) return raw
+  return side === 'buy' ? 'L' : 'S'
+}
+
+const isFinitePrice = (value) => {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+const MAX_RENDERED_SIGNAL_POINTS = 320
+const FALSE_SIGNAL_STRINGS = new Set(['', '0', 'false', 'none', 'null', 'nan', 'na', 'n/a'])
+
+const buildSignalMarkerMetrics = (klineData = []) => {
+  let minLow = Infinity
+  let maxHigh = -Infinity
+  for (const item of klineData) {
+    const high = isFinitePrice(item?.high)
+    const low = isFinitePrice(item?.low)
+    if (high != null) maxHigh = Math.max(maxHigh, high)
+    if (low != null) minLow = Math.min(minLow, low)
+  }
+  const rawRange = maxHigh - minLow
+  const fallbackPrice = Math.max(Math.abs(maxHigh || 0), Math.abs(minLow || 0), 1)
+  const priceRange = Number.isFinite(rawRange) && rawRange > 0
+    ? rawRange
+    : fallbackPrice * 0.01
+  return { priceRange }
+}
+
+const normalizeSignalMarkerPrice = (rawPrice, klineItem, side, metrics) => {
+  const high = isFinitePrice(klineItem?.high)
+  const low = isFinitePrice(klineItem?.low)
+  if (high == null || low == null) return isFinitePrice(rawPrice)
+
+  const priceRange = Math.max(Number(metrics?.priceRange) || 0, Math.abs(high || low || 1) * 0.002, 0.000001)
+  const candleRange = Math.max(high - low, 0)
+  const minPad = Math.min(priceRange * 0.035, Math.max(priceRange * 0.012, candleRange * 0.18))
+  const maxPad = Math.max(
+    minPad,
+    Math.min(priceRange * 0.055, Math.max(priceRange * 0.035, candleRange * 0.65))
+  )
+  const raw = isFinitePrice(rawPrice)
+  const isBuy = side === 'buy'
+  const anchor = isBuy ? low : high
+  const defaultPrice = isBuy ? anchor - minPad : anchor + minPad
+  if (raw == null) return defaultPrice
+
+  if (isBuy) {
+    if (raw >= low) return defaultPrice
+    return Math.min(anchor - minPad, Math.max(anchor - maxPad, raw))
+  }
+
+  if (raw <= high) return defaultPrice
+  return Math.max(anchor + minPad, Math.min(anchor + maxPad, raw))
+}
+
+const getKlineTimestampMs = (klineItem) => {
+  const timestampRaw = klineItem?.timestamp ?? klineItem?.time
+  let timestamp = Number(timestampRaw)
+  if (!Number.isFinite(timestamp)) return null
+  if (timestamp < 1e10) timestamp *= 1000
+  return timestamp
+}
+
+const normalizeSignalSide = (signal) => {
+  const explicitSide = String(signal?.side || '').toLowerCase()
+  const rawType = String(signal?.type || signal?.action || 'buy').toLowerCase()
+  const sideSource = explicitSide || rawType
+
+  if (['sell', 'short', 'exit', 'close', 'close_long', 'reduce'].includes(sideSource)) return 'sell'
+  if (['buy', 'long', 'entry', 'open', 'open_long', 'add'].includes(sideSource)) return 'buy'
+  return rawType.includes('sell') || rawType.includes('short') || rawType.includes('exit') ? 'sell' : 'buy'
+}
+
+const defaultSignalText = (signal, side) => {
+  if (signal?.text != null && String(signal.text).trim()) return String(signal.text)
+  return side === 'buy' ? 'B' : 'S'
+}
+
+const defaultSignalColor = (signal, side) => {
+  if (signal?.color) return signal.color
+  return side === 'buy' ? '#22C55E' : '#EF4444'
+}
+
+const parseSignalValue = (value) => {
+  if (value == null || value === false) {
+    return { active: false, rawPrice: null }
+  }
+
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase()
+    if (FALSE_SIGNAL_STRINGS.has(normalized)) {
+      return { active: false, rawPrice: null }
+    }
+    const rawPrice = isFinitePrice(value)
+    return { active: true, rawPrice }
+  }
+
+  if (typeof value === 'number') {
+    const rawPrice = isFinitePrice(value)
+    return { active: rawPrice != null && rawPrice !== 0, rawPrice }
+  }
+
+  if (typeof value === 'boolean') {
+    return { active: value, rawPrice: null }
+  }
+
+  if (typeof value === 'object') {
+    const explicitActive = value.active ?? value.signal ?? value.triggered ?? value.hit ?? value.visible
+    const rawPrice = isFinitePrice(value.price ?? value.value ?? value.y ?? value.data)
+    const hasActiveFlag = explicitActive != null
+    const active = hasActiveFlag ? Boolean(explicitActive) : rawPrice != null && rawPrice !== 0
+    return {
+      active,
+      rawPrice,
+      text: value.text ?? value.label ?? value.name,
+      color: value.color
+    }
+  }
+
+  return { active: false, rawPrice: null }
+}
+
+const signalRenderMode = (signal, activeCount, dataLength) => {
+  const rawMode = String(signal?.renderMode || signal?.mode || '').toLowerCase()
+  if (['point', 'points', 'marker', 'markers', 'raw'].includes(rawMode)) return 'points'
+  if (['state', 'continuous', 'condition'].includes(rawMode)) return 'edge'
+
+  const ratio = dataLength > 0 ? activeCount / dataLength : 0
+  return ratio > 0.18 ? 'edge' : 'events'
+}
+
+const shouldRenderSignalEntry = (entries, index, mode) => {
+  const entry = entries[index]
+  if (!entry?.active) return false
+  if (mode === 'points') return true
+  if (mode === 'edge') {
+    return !entries[index - 1]?.active
+  }
+
+  return true
+}
+
+const normalizeIndicatorRenderResult = (rawResult = {}, internalData = []) => {
+  const result = rawResult && typeof rawResult === 'object' ? rawResult : {}
+  const renderResult = {
+    name: result.name ? String(result.name) : '',
+    description: result.description ? String(result.description) : '',
+    plots: Array.isArray(result.plots) ? result.plots : [],
+    layers: Array.isArray(result.layers) ? result.layers : [],
+    calculatedVars: result.calculatedVars && typeof result.calculatedVars === 'object'
+      ? result.calculatedVars
+      : {},
+    signalPoints: []
+  }
+
+  if (!Array.isArray(result.signals) || !internalData.length) {
+    return renderResult
+  }
+
+  const signalMarkerMetrics = buildSignalMarkerMetrics(internalData)
+  const seenSignalKeys = new Set()
+
+  for (const signal of result.signals) {
+    if (!signal || !Array.isArray(signal.data)) continue
+
+    const action = String(signal.type || signal.action || 'buy').toLowerCase()
+    const side = normalizeSignalSide(signal)
+    const isBuySignal = side === 'buy'
+    const fallbackText = defaultSignalText(signal, side)
+    const dataLength = Math.min(signal.data.length, internalData.length)
+    const entries = Array.from({ length: dataLength }, (_, i) => parseSignalValue(signal.data[i]))
+    const activeCount = entries.reduce((count, entry) => count + (entry.active ? 1 : 0), 0)
+    const mode = signalRenderMode(signal, activeCount, dataLength)
+
+    for (let i = 0; i < dataLength; i++) {
+      if (!shouldRenderSignalEntry(entries, i, mode)) continue
+
+      const entry = entries[i]
+      const klineItem = internalData[i]
+      const timestamp = getKlineTimestampMs(klineItem)
+      if (timestamp == null) continue
+
+      const anchorPrice = isBuySignal
+        ? isFinitePrice(klineItem?.low)
+        : isFinitePrice(klineItem?.high)
+      const price = normalizeSignalMarkerPrice(entry.rawPrice, klineItem, side, signalMarkerMetrics)
+      if (anchorPrice == null || price == null) continue
+
+      let text = fallbackText
+      if (Array.isArray(signal.textData) && signal.textData[i] != null) {
+        text = signal.textData[i]
+      } else if (entry.text != null && String(entry.text).trim()) {
+        text = entry.text
+      }
+
+      const color = entry.color || defaultSignalColor(signal, side)
+      const key = `${timestamp}:${side}:${String(text)}`
+      if (seenSignalKeys.has(key)) continue
+      seenSignalKeys.add(key)
+
+      renderResult.signalPoints.push({
+        timestamp,
+        price,
+        anchorPrice,
+        side,
+        action,
+        color,
+        text,
+        rawPrice: entry.rawPrice
+      })
+    }
+  }
+
+  if (renderResult.signalPoints.length > MAX_RENDERED_SIGNAL_POINTS) {
+    renderResult.signalPoints = renderResult.signalPoints.slice(-MAX_RENDERED_SIGNAL_POINTS)
+  }
+
+  return renderResult
+}
+
 registerOverlay({
       name: 'signalTag',
-      // 【关键修改1】必须改为 1。告诉图表这个图形只需要一个点就画完了。
-      // 只要这里是 1，图表就不会画那个蓝色的"编辑中"手柄。
       totalStep: 1,
 
-      // 【关键修改2】彻底禁止该 Overlay 响应任何鼠标事件
-      // 这样鼠标放上去也不会有蓝色的选中框
       lock: true,
       needDefaultPointFigure: false,
       needDefaultXAxisFigure: false,
       needDefaultYAxisFigure: false,
 
-      // 【建议保留】进一步确保不拦截事件
       checkEventOn: () => false,
 
       createPointFigures: ({ coordinates, overlay }) => {
@@ -1098,12 +1544,10 @@ registerOverlay({
         const isDashed = markerStyle === 'dashed'
         const isBacktest = overlay.extendData?.source === 'backtest'
 
-        // 1. 获取信号点坐标
         if (!coordinates[0]) return []
         const x = coordinates[0].x
-        const signalY = coordinates[0].y // Point 0: 标签位置（已含与 K 线的价格间距）
+        const signalY = coordinates[0].y
 
-        // 2. 获取锚点坐标（圆点略离开 K 线高低点）
         const anchorY = coordinates[1] ? coordinates[1].y : signalY
 
         const boxPaddingX = isBacktest ? 5 : 8
@@ -1118,10 +1562,72 @@ registerOverlay({
         const side = overlay.extendData?.side || overlay.extendData?.type || 'buy'
         const isBuy = side === 'buy'
 
-        // 3. 计算 Box 的 Y 轴位置
+        if (isBacktest && overlay.extendData?.labelMode !== 'full') {
+          const lane = Math.max(0, Math.min(3, Number(overlay.extendData?.lane) || 0))
+          const shortText = normalizeCompactBacktestMarkerText(overlay.extendData?.shortText || textStr, side)
+          const compactFontSize = Number(overlay.extendData?.fontSize) || (isDashed ? 9 : 10)
+          const compactHeight = isDashed ? 13 : 15
+          const compactWidth = Math.max(18, Math.min(38, shortText.length * 7 + 10))
+          const laneShift = lane * 16
+          const compactY = isBuy ? signalY + laneShift : signalY - compactHeight - laneShift
+          const dotY = anchorY
+          const edgeLineEndY = isBuy ? compactY : (compactY + compactHeight)
+          const labelFill = isDashed ? 'rgba(0,0,0,0)' : color
+          const labelTextColor = isDashed ? withAlpha(color, 0.86) : '#ffffff'
+          return [
+            {
+              type: 'line',
+              attrs: { coordinates: [{ x, y: dotY }, { x, y: edgeLineEndY }] },
+              styles: {
+                style: 'stroke',
+                color: withAlpha(color, isDashed ? 0.34 : 0.46),
+                dashedValue: isDashed ? [2, 4] : [2, 3]
+              },
+              ignoreEvent: true
+            },
+            {
+              type: 'circle',
+              attrs: { x, y: dotY, r: isDashed ? 2 : 2.5 },
+              styles: isDashed
+                ? { style: 'stroke', color: withAlpha(color, 0.82), lineWidth: 1.2 }
+                : { style: 'fill', color: color },
+              ignoreEvent: true
+            },
+            {
+              type: 'rect',
+              attrs: {
+                x: x - compactWidth / 2,
+                y: compactY,
+                width: compactWidth,
+                height: compactHeight,
+                r: 4
+              },
+              styles: {
+                style: isDashed ? 'stroke' : 'stroke_fill',
+                color: labelFill,
+                borderColor: isDashed ? withAlpha(color, 0.86) : color,
+                borderSize: 1,
+                borderDashedValue: isDashed ? [3, 3] : []
+              },
+              ignoreEvent: true
+            },
+            {
+              type: 'text',
+              attrs: {
+                x,
+                y: compactY + compactHeight / 2,
+                text: shortText,
+                align: 'center',
+                baseline: 'middle'
+              },
+              styles: { color: labelTextColor, size: compactFontSize, weight: '700' },
+              ignoreEvent: true
+            }
+          ]
+        }
+
         const boxY = isBuy ? signalY : (signalY - boxHeight)
 
-        // 引线：锚点圆点 -> 标签框
         const circleY = anchorY
         const lineStartY = circleY
         const lineEndY = isBuy ? boxY : (boxY + boxHeight)
@@ -1133,7 +1639,6 @@ registerOverlay({
         const textWeight = isBacktest ? 'bold' : 'bold'
 
         if (isDashed) {
-          // 信号 K 线：空心虚线框，文字用描边色
           return [
             {
               type: 'line',
@@ -1231,7 +1736,173 @@ registerOverlay({
       }
     })
 
-    // ========== 注册价格测量工具 Overlay (Price Range Measure) ==========
+    registerOverlay({
+      name: 'qdIndicatorZone',
+      totalStep: 2,
+      lock: true,
+      needDefaultPointFigure: false,
+      needDefaultXAxisFigure: false,
+      needDefaultYAxisFigure: false,
+      checkEventOn: () => false,
+      createPointFigures: ({ coordinates, overlay }) => {
+        if (!coordinates[0] || !coordinates[1]) return []
+        const data = overlay.extendData || {}
+        const x1 = Math.min(coordinates[0].x, coordinates[1].x)
+        const x2 = Math.max(coordinates[0].x, coordinates[1].x)
+        const y1 = Math.min(coordinates[0].y, coordinates[1].y)
+        const y2 = Math.max(coordinates[0].y, coordinates[1].y)
+        const isDark = chartTheme.value === 'dark'
+        const text = String(data.text || '')
+        const lowerText = text.toLowerCase()
+        const semanticAccent = lowerText.includes('risk') || lowerText.includes('atr')
+          ? '#fa8c16'
+          : (lowerText.includes('support') ? '#13c2c2' : (lowerText.includes('resistance') ? '#f5222d' : 'var(--primary-color, #1890ff)'))
+        const color = data.color || semanticAccent
+        const opacity = Number.isFinite(Number(data.opacity)) ? Math.min(Number(data.opacity), 0.10) : (isDark ? 0.075 : 0.055)
+        const fillColor = resolveLayerColor(data.fillColor, color, opacity)
+        const borderColor = resolveLayerColor(data.borderColor, color, isDark ? 0.48 : 0.42)
+        const figures = [
+          {
+            type: 'rect',
+            attrs: { x: x1, y: y1, width: Math.max(1, x2 - x1), height: Math.max(1, y2 - y1) },
+            styles: {
+              style: 'stroke_fill',
+              color: fillColor,
+              borderColor,
+              borderSize: Number(data.borderSize || 1),
+              borderDashedValue: data.dashed === false ? [] : [5, 4]
+            },
+            ignoreEvent: true
+          }
+        ]
+        if (text) {
+          const fontSize = Number(data.fontSize || 10)
+          const labelWidth = measureLayerText(text, fontSize, 48, 150)
+          const labelHeight = Math.max(17, fontSize + 8)
+          const labelX = x1 + 8
+          const labelY = y1 + 8
+          figures.push({
+            type: 'rect',
+            attrs: { x: labelX, y: labelY, width: labelWidth, height: labelHeight, r: 5 },
+            styles: {
+              style: 'stroke_fill',
+              color: isDark ? 'rgba(14, 18, 25, 0.78)' : 'rgba(255, 255, 255, 0.78)',
+              borderColor: resolveLayerColor(data.borderColor, color, isDark ? 0.38 : 0.30),
+              borderSize: 1
+            },
+            ignoreEvent: true
+          })
+          figures.push({
+            type: 'text',
+            attrs: { x: labelX + 9, y: labelY + labelHeight / 2, text, align: 'left', baseline: 'middle' },
+            styles: {
+              color: data.textColor || color,
+              size: fontSize,
+              weight: '700',
+              backgroundColor: 'transparent'
+            },
+            ignoreEvent: true
+          })
+        }
+        return figures
+      }
+    })
+
+    registerOverlay({
+      name: 'qdIndicatorLine',
+      totalStep: 2,
+      lock: true,
+      needDefaultPointFigure: false,
+      needDefaultXAxisFigure: false,
+      needDefaultYAxisFigure: false,
+      checkEventOn: () => false,
+      createPointFigures: ({ coordinates, overlay }) => {
+        if (!coordinates[0] || !coordinates[1]) return []
+        const data = overlay.extendData || {}
+        const color = data.color || 'var(--primary-color, #1890ff)'
+        const figures = [
+          {
+            type: 'line',
+            attrs: { coordinates: [{ x: coordinates[0].x, y: coordinates[0].y }, { x: coordinates[1].x, y: coordinates[1].y }] },
+            styles: {
+              style: 'stroke',
+              color,
+              size: Number(data.lineWidth || 1),
+              dashedValue: data.dashed ? [5, 5] : []
+            },
+            ignoreEvent: true
+          }
+        ]
+        if (data.text) {
+          figures.push({
+            type: 'text',
+            attrs: { x: coordinates[1].x + 6, y: coordinates[1].y, text: String(data.text), align: 'left', baseline: 'middle' },
+            styles: {
+              color: data.textColor || color,
+              size: Number(data.fontSize || 10),
+              weight: '600',
+              backgroundColor: 'transparent'
+            },
+            ignoreEvent: true
+          })
+        }
+        return figures
+      }
+    })
+
+    registerOverlay({
+      name: 'qdIndicatorLabel',
+      totalStep: 1,
+      lock: true,
+      needDefaultPointFigure: false,
+      needDefaultXAxisFigure: false,
+      needDefaultYAxisFigure: false,
+      checkEventOn: () => false,
+      createPointFigures: ({ coordinates, overlay }) => {
+        if (!coordinates[0]) return []
+        const data = overlay.extendData || {}
+        const text = String(data.text || '')
+        if (!text) return []
+        const isDark = chartTheme.value === 'dark'
+        const lowerText = text.toLowerCase()
+        const color = data.color || (lowerText.includes('bull') ? '#12b76a' : (lowerText.includes('bear') ? '#f04438' : '#1677ff'))
+        const isAbove = data.side === 'above' || data.side === 'sell'
+        const fontSize = Number(data.fontSize || 10)
+        const width = measureLayerText(text, fontSize, 38, 132)
+        const height = fontSize + 9
+        const x = coordinates[0].x
+        const anchorRight = data.side === 'right' || lowerText.startsWith('regime')
+        const rectX = anchorRight ? x + 8 : x - width / 2
+        const y = coordinates[0].y + (isAbove ? -height - 7 : 7)
+        return [
+          {
+            type: 'rect',
+            attrs: { x: rectX, y, width, height, r: 5 },
+            styles: {
+              style: 'stroke_fill',
+              color: data.fillColor
+                ? resolveLayerColor(data.fillColor, color, isDark ? 0.20 : 0.12)
+                : (isDark ? 'rgba(14, 18, 25, 0.76)' : 'rgba(255, 255, 255, 0.82)'),
+              borderColor: data.borderColor ? resolveLayerColor(data.borderColor, color, 0.46) : withAlpha(color, 0.46),
+              borderSize: 1
+            },
+            ignoreEvent: true
+          },
+          {
+            type: 'text',
+            attrs: { x: rectX + width / 2, y: y + height / 2, text, align: 'center', baseline: 'middle' },
+            styles: {
+              color: data.textColor || color,
+              size: fontSize,
+              weight: '700',
+              backgroundColor: 'transparent'
+            },
+            ignoreEvent: true
+          }
+        ]
+      }
+    })
+
     const getMeasureOverlayTheme = () => {
       const isDark = chartTheme.value === 'dark'
       const accent = '#26a69a'
@@ -1262,7 +1933,6 @@ registerOverlay({
       }
     }
 
-    // 类似 TradingView：按住拖拽显示两点之间的涨跌幅、价差与 K 线数量
     const buildPriceRangeMeasureFigures = (startPoint, endPoint, coordinates) => {
       if (!startPoint || !endPoint || !coordinates[0] || !coordinates[1]) return []
 
@@ -1322,7 +1992,7 @@ registerOverlay({
       let metaText = ''
       if (barCount > 0) {
         metaText = `${barCount}${proxy.$t('dashboard.indicator.drawing.measureBarUnit')}`
-        if (timeSpan) metaText += ` · ${timeSpan}`
+        if (timeSpan) metaText += ` 鐠?${timeSpan}`
       } else if (timeSpan) {
         metaText = timeSpan
       }
@@ -1487,18 +2157,9 @@ registerOverlay({
       }
     })
 
-    // --- 数据加载相关函数 ---
-    // 格式化数据为 KLineChart 格式（timestamp 需要是毫秒）
     const formatKlineData = (data) => {
-      return data.map(item => {
-        let timeValue = item.time || item.timestamp
-        if (typeof timeValue === 'string') {
-          timeValue = parseInt(timeValue)
-        }
-        // KLineChart 需要毫秒时间戳，如果当前是秒级，转换为毫秒
-        if (timeValue < 1e10) {
-          timeValue = timeValue * 1000
-        }
+      const bars = data.map(item => {
+        const timeValue = alignKlineTimestampMs(item.time || item.timestamp)
         return {
           timestamp: timeValue,
           open: parseFloat(item.open),
@@ -1507,11 +2168,10 @@ registerOverlay({
           close: parseFloat(item.close),
           volume: parseFloat(item.volume || 0)
         }
-      }).filter(item => item.timestamp && !isNaN(item.open) && !isNaN(item.high) && !isNaN(item.low) && !isNaN(item.close))
-        .sort((a, b) => a.timestamp - b.timestamp)
+      })
+      return normalizeKlineSequence(bars)
     }
 
-    /** 用于判断合并后的 K 线与合并前是否一致，避免无意义的 updateData */
     const klineBarSnapshotKey = (b) => {
       if (!b) return ''
       const p = pricePrecision.value + 2
@@ -1540,10 +2200,26 @@ registerOverlay({
       })
     }
 
-    /**
-     * @param {Array} data 内部格式 K 线
-     * @param {{ force?: boolean }} options force=true 时总是向父组件发价格（换标的/全量加载）
-     */
+    const appendRealtimeBarsToChart = (bars) => {
+      if (!chartRef.value || !Array.isArray(bars) || bars.length === 0) return
+      if (typeof chartRef.value.updateData === 'function') {
+        bars.forEach(bar => {
+          chartRef.value.updateData({
+            timestamp: bar.timestamp,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume != null ? bar.volume : 0
+          })
+        })
+        return
+      }
+      try {
+        chartRef.value.applyNewData(klineData.value)
+      } catch (_) {}
+    }
+
     const updatePricePanel = (data, options = {}) => {
       const force = !!(options && options.force)
       if (!data || data.length === 0) return
@@ -1566,10 +2242,9 @@ registerOverlay({
       emit('price-change', payload)
     }
 
-    // 将 KLineChart 格式的数据转换为内部格式（用于 isSameTimeframe 等函数）
     const convertToInternalFormat = (data) => {
       return data.map(item => ({
-        time: Math.floor(item.timestamp / 1000), // 转回秒级时间戳用于比较
+        time: Math.floor(item.timestamp / 1000),
         open: item.open,
         high: item.high,
         low: item.low,
@@ -1621,63 +2296,76 @@ registerOverlay({
           return date1.getFullYear() === date2.getFullYear() &&
                  date1.getMonth() === date2.getMonth() &&
                  date1.getDate() === date2.getDate()
-        case '1W':
+        case '1W': {
           const week1 = Math.floor((date1.getTime() - new Date(date1.getFullYear(), 0, 1).getTime()) / (7 * 24 * 60 * 60 * 1000))
           const week2 = Math.floor((date2.getTime() - new Date(date2.getFullYear(), 0, 1).getTime()) / (7 * 24 * 60 * 60 * 1000))
           return date1.getFullYear() === date2.getFullYear() && week1 === week2
+        }
         default:
           return time1 === time2
       }
     }
 
-    const loadKlineData = async (silent = false) => {
+    const loadKlineData = async () => {
       if (!props.symbol) return
-      if (loading.value && !silent) return
+      const contextKey = JSON.stringify([
+        props.market,
+        props.symbol,
+        props.timeframe,
+        props.exchangeId,
+        props.marketType,
+        props.instrumentId,
+        props.initialBeforeTime,
+        props.initialLimit
+      ])
+      if (loading.value && contextKey === activeLoadContextKey) return
+      const generation = ++loadGeneration
+      activeLoadContextKey = contextKey
 
-      // 立即停止旧的实时数据源（WS / REST），防止旧标的数据污染新数据
       stopRealtime()
       clearBacktestOverlays()
 
       loading.value = true
       error.value = null
+      loadingHistory.value = false
+      loadingHistoryPromise = null
+      lastHistoryBeforeTimestamp = null
+      lastHistoryLoadAt = 0
+      suppressHistoryRangeUntil = Date.now() + 1200
 
       try {
         let formattedData = []
+        const initialLimit = getInitialKlineLimit()
         try {
           const response = await request({
             url: '/api/indicator/kline',
             method: 'get',
-            params: {
-              market: props.market,
-              symbol: props.symbol,
-              timeframe: props.timeframe,
-              limit: 500
-            }
+            params: marketRequestParams({ limit: initialLimit, before_time: getInitialBeforeTime() }),
+            timeout: 45000
           })
+
+          if (generation !== loadGeneration) return
 
           if (response.code === 1 && response.data && Array.isArray(response.data)) {
             formattedData = formatKlineData(response.data)
           } else {
-            // 特殊处理 Tiingo 订阅限制提示
-            let errMsg = response.msg || '获取K线数据失败'
+            let errMsg = response.msg || 'Failed to load K-line data'
             if (response.hint === 'tiingo_subscription') {
               errMsg = proxy.$t('dashboard.indicator.error.tiingoSubscription') || 'Forex 1-minute data requires Tiingo paid subscription'
             }
             throw new Error(errMsg)
           }
         } catch (apiErr) {
-          throw apiErr
+          throw new Error(apiErr && apiErr.message ? apiErr.message : String(apiErr))
         }
 
-        // 检查数据是否为空
         if (!formattedData || formattedData.length === 0) {
-          throw new Error('未获取到K线数据')
+          throw new Error('No K-line data returned')
         }
 
         klineData.value = formattedData
         hasMoreHistory.value = true
 
-        // 根据数据自动推算价格精度并设置到图表
         pricePrecision.value = calcPricePrecision(formattedData)
 
         const internalData = convertToInternalFormat(formattedData)
@@ -1687,12 +2375,10 @@ registerOverlay({
           if (!chartRef.value) {
             initChart()
           } else {
-            // 设置图表精度（必须在 applyNewData 之前）
             if (typeof chartRef.value.setPriceVolumePrecision === 'function') {
               chartRef.value.setPriceVolumePrecision(pricePrecision.value, 0)
             }
 
-            // 确保数据格式正确
             const validData = klineData.value.filter(item =>
               item.timestamp &&
               !isNaN(item.open) &&
@@ -1702,17 +2388,11 @@ registerOverlay({
             )
 
             if (validData.length > 0 && chartRef.value) {
-              // 使用 applyNewData 初始化
-              try {
-                chartRef.value.applyNewData(validData)
-              } catch (e) {
-                chartRef.value.applyNewData(validData)
-              }
+              chartRef.value.applyNewData(validData)
 
-              // 延迟更新指标
               setTimeout(() => {
                 if (chartRef.value) {
-                  updateIndicators()
+                  maybeUpdateIndicators(true)
                 }
               }, 100)
             }
@@ -1721,41 +2401,45 @@ registerOverlay({
           if (props.realtimeEnabled) {
             startRealtime()
           }
-
-          // 如果初始数据明显不足（如美股小时线），自动补充加载历史
-          if (formattedData.length < 200 && hasMoreHistory.value) {
-            setTimeout(() => {
-              if (klineData.value.length > 0 && klineData.value.length < 200 && hasMoreHistory.value) {
-                loadMoreHistoryDataForScroll(klineData.value[0].timestamp)
-              }
-            }, 1500)
-          }
         })
       } catch (err) {
+        if (generation !== loadGeneration) return
         error.value = proxy.$t('dashboard.indicator.error.loadDataFailed') + ': ' + (err.message || proxy.$t('dashboard.indicator.error.loadDataFailedDesc'))
-        // 清空K线数据，不显示图表
         klineData.value = []
-        // 如果有图表实例，清空数据
         if (chartRef.value) {
           try {
             chartRef.value.applyNewData([])
           } catch (e) {
+            // Best-effort cleanup after a failed load.
           }
         }
       } finally {
-        loading.value = false
+        if (generation === loadGeneration) {
+          loading.value = false
+          activeLoadContextKey = ''
+        }
       }
     }
 
-    // 加载更多历史数据（用于滚动加载，保持滚动位置）
     const loadMoreHistoryDataForScroll = async (timestamp) => {
       if (!props.symbol || !klineData.value || klineData.value.length === 0) {
         return
       }
 
-      // 【核心修复】防止重复请求：如果已经有正在进行的请求，直接返回
+      const beforeTimestamp = Number(timestamp)
+      if (!Number.isFinite(beforeTimestamp)) {
+        return
+      }
+
+      const now = Date.now()
+      if (lastHistoryBeforeTimestamp === beforeTimestamp && now - lastHistoryLoadAt < 5000) {
+        return
+      }
+      if (now - lastHistoryLoadAt < HISTORY_LOAD_COOLDOWN_MS) {
+        return
+      }
+
       if (loadingHistory.value || loadingHistoryPromise) {
-        // 如果有正在进行的请求，等待它完成
         if (loadingHistoryPromise) {
           try {
             await loadingHistoryPromise
@@ -1766,136 +2450,127 @@ registerOverlay({
       }
 
       if (!hasMoreHistory.value) {
-        // 如果没有更多数据，通知图表
         if (chartRef.value && typeof chartRef.value.noMoreData === 'function') {
           chartRef.value.noMoreData()
         }
         return
       }
 
-      // 立即设置加载状态和创建 Promise，防止并发请求
       loadingHistory.value = true
+      lastHistoryBeforeTimestamp = beforeTimestamp
+      lastHistoryLoadAt = now
       loadingHistoryPromise = (async () => {
-        // 强制触发更新
         await nextTick()
 
         try {
-        // timestamp 是毫秒时间戳，转换为秒级用于 API
-        const beforeTime = Math.floor(timestamp / 1000)
-
-        const response = await request({
-          url: '/api/indicator/kline',
-          method: 'get',
-          params: {
-            market: props.market,
-            symbol: props.symbol,
-            timeframe: props.timeframe,
-            limit: 500,
-            before_time: beforeTime // 获取此时间之前的数据
-          }
-        })
-
-        if (response.code === 1 && response.data && Array.isArray(response.data)) {
-          const newData = formatKlineData(response.data)
-
-          if (newData.length === 0) {
-            // 没有更多数据了
-            hasMoreHistory.value = false
-            if (chartRef.value && typeof chartRef.value.noMoreData === 'function') {
-              chartRef.value.noMoreData()
-            }
-            return
-          }
-
-          // 确保新数据的时间早于传入的时间戳
-          const filteredNewData = newData.filter(item => item.timestamp < timestamp)
-
-          if (filteredNewData.length === 0) {
-            // 没有更早的数据了
-            hasMoreHistory.value = false
-            if (chartRef.value && typeof chartRef.value.noMoreData === 'function') {
-              chartRef.value.noMoreData()
-            }
-            return
-          }
-
-          // 保存当前可见范围，用于恢复滚动位置
-          // klinecharts 9.x 的 getVisibleRange() 返回的 from/to 是数据索引（整数），不是百分比
-          let savedVisibleRange = null
-          try {
-            if (chartRef.value && typeof chartRef.value.getVisibleRange === 'function') {
-              savedVisibleRange = chartRef.value.getVisibleRange()
-            }
-          } catch (e) {
-          }
-
-          // 记录新数据的数量，用于后续计算偏移
-          const newDataCount = filteredNewData.length
-
-          // 将新数据插入到现有数据的前面
-          klineData.value = [...filteredNewData, ...klineData.value]
-
-          // 使用 applyNewData 添加历史数据（applyMoreData 在 v9.8.0 已废弃）
-          nextTick(() => {
-            if (chartRef.value) {
-              // 应用新数据
-              chartRef.value.applyNewData(klineData.value)
-
-              // 恢复滚动位置
-              // 由于新数据插入到了前面，原来的索引需要偏移 newDataCount
-              if (savedVisibleRange && typeof savedVisibleRange.from === 'number') {
-                // 计算新的可见范围索引
-                // 原来看的是索引 from 到 to 的数据，现在这些数据的索引变成了 from + newDataCount 到 to + newDataCount
-                const newFrom = savedVisibleRange.from + newDataCount
-                const newTo = savedVisibleRange.to + newDataCount
-
-                // 使用 setTimeout 确保数据已经渲染完成
-                setTimeout(() => {
-                  try {
-                    if (chartRef.value) {
-                      // 尝试使用 scrollToDataIndex 方法（如果存在）
-                      if (typeof chartRef.value.scrollToDataIndex === 'function') {
-                        chartRef.value.scrollToDataIndex(newFrom)
-                      } else if (typeof chartRef.value.setVisibleRange === 'function') {
-                        // 使用 setVisibleRange 设置可见范围（参数是数据索引）
-                        chartRef.value.setVisibleRange(newFrom, newTo)
-                      }
-                    }
-                  } catch (e) {
-                  }
-                }, 50)
-              }
-
-              // 更新指标
-              updateIndicators()
-            }
+          const beforeTime = Math.floor(beforeTimestamp / 1000)
+          const response = await request({
+            url: '/api/indicator/kline',
+            method: 'get',
+            params: marketRequestParams({
+              limit: HISTORY_PAGE_LIMIT,
+              before_time: beforeTime
+            }),
+            timeout: 45000
           })
-        } else {
-          // API返回错误，通知图表加载失败
-          if (chartRef.value && typeof chartRef.value.noMoreData === 'function') {
+
+          if (response.code === 1 && response.data && Array.isArray(response.data)) {
+            const newData = formatKlineData(response.data)
+
+            if (newData.length === 0) {
+              hasMoreHistory.value = false
+              if (chartRef.value && typeof chartRef.value.noMoreData === 'function') {
+                chartRef.value.noMoreData()
+              }
+              return
+            }
+
+            const filteredNewData = newData.filter(item => item.timestamp < beforeTimestamp)
+
+            if (filteredNewData.length === 0) {
+              hasMoreHistory.value = false
+              if (chartRef.value && typeof chartRef.value.noMoreData === 'function') {
+                chartRef.value.noMoreData()
+              }
+              return
+            }
+
+            let savedVisibleRange = null
+            try {
+              if (chartRef.value && typeof chartRef.value.getVisibleRange === 'function') {
+                savedVisibleRange = chartRef.value.getVisibleRange()
+              }
+            } catch (e) {
+            }
+
+            const mergedHistory = normalizeKlineSequence([...filteredNewData, ...klineData.value])
+            const newDataCount = Math.max(0, mergedHistory.length - klineData.value.length)
+            klineData.value = mergedHistory
+            suppressHistoryRangeUntil = Date.now() + 1200
+
+            nextTick(() => {
+              if (chartRef.value) {
+                const restoreDataIndex = savedVisibleRange && typeof savedVisibleRange.from === 'number'
+                  ? Math.max(0, Math.round(savedVisibleRange.from + newDataCount))
+                  : null
+
+                const afterApply = () => {
+                  if (restoreDataIndex !== null) {
+                    requestAnimationFrame(() => {
+                      suppressHistoryRangeUntil = Date.now() + 900
+                      try {
+                        if (chartRef.value && typeof chartRef.value.scrollToDataIndex === 'function') {
+                          chartRef.value.scrollToDataIndex(restoreDataIndex, 0)
+                        }
+                      } catch (e) {
+                      }
+                    })
+                  }
+                  updateIndicators()
+                }
+
+                try {
+                  chartRef.value.applyNewData(klineData.value, hasMoreHistory.value, afterApply)
+                } catch (e) {
+                  try {
+                    chartRef.value.applyNewData(klineData.value)
+                    afterApply()
+                  } catch (e2) {
+                    updateIndicators()
+                  }
+                }
+
+                if (restoreDataIndex !== null && typeof chartRef.value.scrollToDataIndex !== 'function') {
+                  setTimeout(() => {
+                    try {
+                      if (chartRef.value) {
+                        suppressHistoryRangeUntil = Date.now() + 500
+                      }
+                    } catch (e) {
+                    }
+                  }, 50)
+                }
+              }
+            })
+          } else if (chartRef.value && typeof chartRef.value.noMoreData === 'function') {
             chartRef.value.noMoreData()
           }
-        }
         } catch (err) {
-          // 加载失败，通知图表
           if (chartRef.value && typeof chartRef.value.noMoreData === 'function') {
             chartRef.value.noMoreData()
           }
         } finally {
           loadingHistory.value = false
-          loadingHistoryPromise = null // 清除请求追踪
+          loadingHistoryPromise = null
         }
-      })() // 立即执行 Promise
+      })()
 
-      // 等待请求完成
       try {
         await loadingHistoryPromise
       } catch (err) {
-        // 错误已经在内部的 catch 中处理，这里只是确保 Promise 完成
       }
     }
 
-    // 加载更多历史数据（保留原有函数，用于其他场景）
     const loadMoreHistoryData = async () => {
       if (!props.symbol || !klineData.value || klineData.value.length === 0) {
         return
@@ -1908,68 +2583,52 @@ registerOverlay({
       loadingHistory.value = true
 
       try {
-        // 获取当前最早的数据时间（转换为秒级用于 API）
         const earliestTimestamp = klineData.value[0].timestamp
-        const earliestTime = Math.floor(earliestTimestamp / 1000) // 转换为秒级
+        const earliestTime = Math.floor(earliestTimestamp / 1000)
         const response = await request({
           url: '/api/indicator/kline',
           method: 'get',
-          params: {
-            market: props.market,
-            symbol: props.symbol,
-            timeframe: props.timeframe,
-            limit: 500,
-            before_time: earliestTime // 获取此时间之前的数据
-          }
+            params: marketRequestParams({
+              limit: HISTORY_PAGE_LIMIT,
+              before_time: earliestTime
+            }),
+          timeout: 45000
         })
 
         if (response.code === 1 && response.data && Array.isArray(response.data)) {
           const newData = formatKlineData(response.data)
 
           if (newData.length === 0) {
-            // 没有更多数据了
             hasMoreHistory.value = false
-            loadingHistory.value = false
             return
           }
 
-          // 确保新数据的时间早于现有最早数据
           const filteredNewData = newData.filter(item => item.timestamp < earliestTimestamp)
 
           if (filteredNewData.length === 0) {
-            // 没有更早的数据了
             hasMoreHistory.value = false
-            loadingHistory.value = false
             return
           }
 
-          // 将新数据插入到现有数据的前面
-          klineData.value = [...filteredNewData, ...klineData.value]
+          klineData.value = normalizeKlineSequence([...filteredNewData, ...klineData.value])
 
-          // 更新图表
           nextTick(() => {
             if (chartRef.value) {
               chartRef.value.applyNewData(klineData.value)
               updateIndicators()
             }
           })
-        } else {
-          // API返回错误，但不一定表示没有更多数据，可能是网络问题
-          // 不设置 hasMoreHistory = false，允许用户重试
         }
       } catch (err) {
-        // 加载失败可能是网络问题，不应该立即认为没有更多数据
-        // 只有在明确知道没有更早数据时才设置 hasMoreHistory = false
-        // 这里不设置，允许用户重试
+        // Keep the current chart usable when older history fails.
       } finally {
         loadingHistory.value = false
       }
     }
 
-    // 增量更新K线数据（实时更新）
     const updateKlineRealtime = async () => {
       if (!props.symbol || !klineData.value || klineData.value.length === 0) {
-        return // 如果没有现有数据，不进行增量更新
+        return
       }
       if (realtimeFetchInFlight.value) {
         return
@@ -1977,16 +2636,11 @@ registerOverlay({
       realtimeFetchInFlight.value = true
 
       try {
-        // 只获取最新的5根K线用于更新
         const response = await request({
           url: '/api/indicator/kline',
           method: 'get',
-          params: {
-            market: props.market,
-            symbol: props.symbol,
-            timeframe: props.timeframe,
-            limit: 5 // 只获取最新5根
-          }
+          params: marketRequestParams({ limit: 3 }),
+          timeout: 12000
         })
 
         if (response.code === 1 && response.data && Array.isArray(response.data) && response.data.length > 0) {
@@ -1994,49 +2648,45 @@ registerOverlay({
           const existingData = [...klineData.value]
 
           if (newData.length > 0) {
-            const lastNewTime = Math.floor(newData[newData.length - 1].timestamp / 1000) // 转回秒级用于比较
-            const lastExistingTime = Math.floor(existingData[existingData.length - 1].timestamp / 1000)
+            const existingLast = existingData[existingData.length - 1]
+            const lastNew = newData[newData.length - 1]
+            const newForwardBars = newData.filter(item => item.timestamp > existingLast.timestamp)
 
-            // 判断是否属于同一时间段
-            if (isSameTimeframe(lastNewTime, lastExistingTime, props.timeframe)) {
-              // 同一时间段，合并更新最后一根K线的数据
-              // K线合并规则：
-              // - open: 保持不变（时间段开始时的价格）
-              // - high: 取最大值（时间段内的最高价）
-              // - low: 取最小值（时间段内的最低价）
-              // - close: 更新为最新价格（当前价格）
-              // - volume: 使用API返回的最新值（API返回的已是该周期的总成交量，无需累加）
-              const existingLast = existingData[existingData.length - 1]
-              const newLast = newData[newData.length - 1]
+            if (newForwardBars.length > 0 && isRealtimeAppendGapSuspicious(existingLast.timestamp, newForwardBars[0].timestamp)) {
+              scheduleRealtimeKlineResync()
+              return
+            }
 
-              const mergedLast = {
-                timestamp: existingLast.timestamp, // 保持原有时间戳（毫秒）
-                open: existingLast.open, // 开盘价保持不变
-                high: Math.max(existingLast.high, newLast.high), // 最高价取最大值
-                low: Math.min(existingLast.low, newLast.low), // 最低价取最小值
-                close: newLast.close, // 收盘价更新为最新价格
-                volume: newLast.volume // 成交量使用API返回的最新值（已是该周期的总成交量）
-              }
-              // 与当前最后一根在显示精度下无变化则跳过（减少无意义重绘与父组件刷新）
-              if (klineBarSnapshotKey(mergedLast) === klineBarSnapshotKey(existingLast)) {
-                return
-              }
-              existingData[existingData.length - 1] = mergedLast
-              klineData.value = existingData
+            const existingTimestamps = new Set(existingData.map(item => item.timestamp))
+            const mergedData = normalizeKlineSequence([...existingData, ...newData])
+            const mergedLast = mergedData[mergedData.length - 1]
+            const hasAppendedBars = mergedData.some(item => !existingTimestamps.has(item.timestamp))
+            const lastChanged = mergedLast && (
+              mergedLast.timestamp !== existingLast.timestamp ||
+              klineBarSnapshotKey(mergedLast) !== klineBarSnapshotKey(existingLast)
+            )
 
-              // 更新价格面板（使用内部格式；实时路径节流 emit）
-              const internalData = convertToInternalFormat(klineData.value)
-              updatePricePanel(internalData)
+            if (!hasAppendedBars && !lastChanged && lastNew.timestamp <= existingLast.timestamp) {
+              return
+            }
 
-              // 合并到下一帧再 updateData，避免同一宏任务内多次改动与库内部重入
-              const last = existingData[existingData.length - 1]
+            klineData.value = mergedData.length > 500 ? mergedData.slice(-500) : mergedData
+
+            const internalData = convertToInternalFormat(klineData.value)
+            updatePricePanel(internalData, { force: hasAppendedBars })
+
+            if (hasAppendedBars) {
+              const appendBars = mergedData.filter(item => !existingTimestamps.has(item.timestamp))
+              appendRealtimeBarsToChart(appendBars)
+              maybeUpdateIndicators(true)
+            } else if (mergedLast && mergedLast.timestamp === existingLast.timestamp) {
               const bar = {
-                timestamp: last.timestamp,
-                open: last.open,
-                high: last.high,
-                low: last.low,
-                close: last.close,
-                volume: last.volume != null ? last.volume : 0
+                timestamp: mergedLast.timestamp,
+                open: mergedLast.open,
+                high: mergedLast.high,
+                low: mergedLast.low,
+                close: mergedLast.close,
+                volume: mergedLast.volume != null ? mergedLast.volume : 0
               }
               if (chartRef.value && typeof chartRef.value.updateData === 'function') {
                 scheduleRealtimeChartBarUpdate(bar)
@@ -2045,89 +2695,74 @@ registerOverlay({
                   chartRef.value.applyNewData(klineData.value)
                 } catch (_) {}
               }
-            } else if (lastNewTime > lastExistingTime) {
-              // 新的时间段，追加新数据
-              // 先移除可能重复的K线（基于时间段，而不是精确时间戳）
-              const uniqueNewData = newData.filter(newItem => {
-                const newItemTime = Math.floor(newItem.timestamp / 1000)
-                // 检查是否与现有数据中的任何一条属于同一时间段
-                return !existingData.some(existingItem => {
-                  const existingItemTime = Math.floor(existingItem.timestamp / 1000)
-                  return isSameTimeframe(newItemTime, existingItemTime, props.timeframe)
-                })
-              })
-
-              if (uniqueNewData.length > 0) {
-                klineData.value = [...existingData, ...uniqueNewData]
-                // 如果数据超过限制，保留最新的数据
-                if (klineData.value.length > 500) {
-                  klineData.value = klineData.value.slice(-500)
-                }
-
-                // 更新价格面板（使用内部格式）
-                const internalData = convertToInternalFormat(klineData.value)
-                updatePricePanel(internalData, { force: true })
-
-                // 更新 KLineChart - 使用 applyMoreData 保持滚动位置
-                if (chartRef.value && typeof chartRef.value.applyMoreData === 'function') {
-                  // 追加新K线，使用 applyMoreData 保持滚动位置
-                  chartRef.value.applyMoreData(uniqueNewData)
-                  // 新K线出现时强制刷新一次指标
-                  maybeUpdateIndicators(true)
-                } else if (chartRef.value) {
-                  // 降级方案：使用 applyNewData（会重置滚动位置）
-                  chartRef.value.applyNewData(klineData.value)
-                  maybeUpdateIndicators(true)
-                }
-              }
+              maybeUpdateIndicators(false)
             }
-            // 如果新数据的时间更早，说明没有更新，保持原数据不变
           }
         }
       } catch (err) {
-        // 增量更新失败时静默处理，不影响现有数据
       } finally {
         realtimeFetchInFlight.value = false
       }
     }
 
-    // ── REST 轮询（非加密市场 / WS 断连临时回退） ──
-    const startRestPolling = () => {
+    const runRestRealtimeUpdate = () => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      if (!loading.value && props.symbol && klineData.value && klineData.value.length > 0) {
+        updateKlineRealtime()
+      }
+    }
+
+    const startRestPolling = (options = {}) => {
       if (realtimeTimer.value) {
         clearInterval(realtimeTimer.value)
       }
-      const intervalMap = {
-        '1m': 5000,
-        '5m': 10000,
-        '15m': 15000,
-        '30m': 30000,
-        '1H': 60000,
-        '4H': 300000,
-        '1D': 600000,
-        '1W': 1800000
+      if (restPollingKickTimer) {
+        clearTimeout(restPollingKickTimer)
+        restPollingKickTimer = null
       }
-      const base = intervalMap[props.timeframe] || 10000
-      realtimeInterval.value = Math.min(Math.max(base, 2000), 15000)
+      realtimeInterval.value = getRealtimePollingInterval()
 
       if (props.realtimeEnabled && props.symbol && klineData.value.length > 0) {
-        realtimeTimer.value = setInterval(() => {
-          if (!loading.value && props.symbol && klineData.value && klineData.value.length > 0) {
-            updateKlineRealtime()
-          }
-        }, realtimeInterval.value)
+        const kickDelay = Number(options.kickDelay)
+        if (options.kick) {
+          restPollingKickTimer = setTimeout(() => {
+            restPollingKickTimer = null
+            runRestRealtimeUpdate()
+          }, Number.isFinite(kickDelay) ? Math.max(0, kickDelay) : 0)
+        }
+        realtimeTimer.value = setInterval(runRestRealtimeUpdate, realtimeInterval.value)
       }
     }
 
     const stopRestPolling = () => {
+      if (restPollingKickTimer) {
+        clearTimeout(restPollingKickTimer)
+        restPollingKickTimer = null
+      }
       if (realtimeTimer.value) {
         clearInterval(realtimeTimer.value)
         realtimeTimer.value = null
       }
     }
 
-    // ── WebSocket 实时推送处理（高性能路径） ──
+    const clearWsStaleWatchdog = () => {
+      if (wsStaleTimer) {
+        clearTimeout(wsStaleTimer)
+        wsStaleTimer = null
+      }
+    }
 
-    // 待刷新的最新 bar 缓存：WS tick 高频到达时只保留最新值，由 rAF 合并刷新
+    const armWsStaleWatchdog = () => {
+      clearWsStaleWatchdog()
+      if (!props.realtimeEnabled || !isCryptoMarket()) return
+      wsStaleTimer = setTimeout(() => {
+        wsStaleTimer = null
+        if (wsActive.value && props.realtimeEnabled && props.symbol && klineData.value.length > 0) {
+          startRestPolling({ kick: true, kickDelay: 0 })
+        }
+      }, 15000)
+    }
+
     let pendingWsBar = null
     let wsTickRafId = null
 
@@ -2141,46 +2776,58 @@ registerOverlay({
     }
 
     const handleWsTick = (bar) => {
-      // WS 关闭前可能还有残留消息，确认 wsActive 才处理
       if (!wsActive.value) return
+      armWsStaleWatchdog()
       const arr = klineData.value
       if (!arr || arr.length === 0) return
 
+      const normalizedTimestamp = alignKlineTimestampMs(bar.timestamp)
+      if (!normalizedTimestamp) return
+
+      const normalizedBar = {
+        timestamp: normalizedTimestamp,
+        open: Number(bar.open),
+        high: Number(bar.high),
+        low: Number(bar.low),
+        close: Number(bar.close),
+        volume: Number(bar.volume || 0)
+      }
+
+      if (!Number.isFinite(normalizedBar.open) ||
+          !Number.isFinite(normalizedBar.high) ||
+          !Number.isFinite(normalizedBar.low) ||
+          !Number.isFinite(normalizedBar.close)) {
+        return
+      }
+
       const lastBar = arr[arr.length - 1]
 
-      if (bar.timestamp === lastBar.timestamp) {
-        // 同一根K线内更新：原地修改最后一个元素，避免整个数组拷贝
-        const newHigh = Math.max(lastBar.high, bar.high)
-        const newLow = Math.min(lastBar.low, bar.low)
-        if (lastBar.close === bar.close &&
-            lastBar.high === newHigh &&
-            lastBar.low === newLow &&
-            lastBar.volume === bar.volume) {
-          return // 数值无变化，跳过
+      if (normalizedBar.timestamp === lastBar.timestamp) {
+        stopRestPolling()
+        const merged = mergeKlineBar(lastBar, normalizedBar, lastBar.timestamp)
+        if (klineBarSnapshotKey(merged) === klineBarSnapshotKey(lastBar)) {
+          return
         }
-        const merged = {
-          timestamp: lastBar.timestamp,
-          open: lastBar.open,
-          high: newHigh,
-          low: newLow,
-          close: bar.close,
-          volume: bar.volume
-        }
+
         arr[arr.length - 1] = merged
-        // shallowRef 需要赋值新引用触发响应式；slice 只创建浅拷贝引用数组，不拷贝对象
         klineData.value = arr.slice()
 
-        // 直接用最后两根算价格，避免 convertToInternalFormat 遍历全部 500 根
         updatePricePanelFromLastBars(arr)
 
-        // 合并到 rAF 再刷新图表（如果 WS tick 1秒来多次，只刷最后一次）
         pendingWsBar = merged
         if (wsTickRafId == null) {
           wsTickRafId = requestAnimationFrame(flushWsTick)
         }
-      } else if (bar.timestamp > lastBar.timestamp) {
-        // 新K线诞生
-        arr.push(bar)
+        maybeUpdateIndicators(false)
+      } else if (normalizedBar.timestamp > lastBar.timestamp) {
+        if (isRealtimeAppendGapSuspicious(lastBar.timestamp, normalizedBar.timestamp)) {
+          startRestPolling({ kick: true, kickDelay: 0 })
+          scheduleRealtimeKlineResync()
+          return
+        }
+
+        stopRestPolling()
+        arr.push(normalizedBar)
         if (arr.length > 500) {
           arr.splice(0, arr.length - 500)
         }
@@ -2188,22 +2835,14 @@ registerOverlay({
 
         updatePricePanelFromLastBars(arr, true)
 
-        if (chartRef.value && typeof chartRef.value.applyMoreData === 'function') {
-          chartRef.value.applyMoreData([bar])
-        } else if (chartRef.value) {
-          chartRef.value.applyNewData(klineData.value)
-        }
-        // 新K线产生时立即刷新指标
+        appendRealtimeBarsToChart([normalizedBar])
         maybeUpdateIndicators(true)
       }
     }
 
     const handleWsNewBar = (_bar) => {
-      // newBar 信号在 handleWsTick 的 timestamp 分支中已触发 maybeUpdateIndicators
-      // 此回调保留作为语义钩子，不再重复触发
     }
 
-    /** 精简版价格面板更新：只用最后两根 bar，不遍历全量数据 */
     const updatePricePanelFromLastBars = (arr, force) => {
       if (!arr || arr.length === 0) return
       const last = arr[arr.length - 1]
@@ -2224,25 +2863,17 @@ registerOverlay({
       emit('price-change', payload)
     }
 
-    // ── WS 断连/重连回调 ──
     const handleWsReconnecting = () => {
-      // WS 断开但正在重连 → 临时启动 REST 轮询保持数据流
-      startRestPolling()
+      startRestPolling({ kick: true, kickDelay: 0 })
     }
 
     const handleWsReconnected = () => {
-      // WS 恢复 → 立即停止 REST 轮询，避免冗余 HTTP 请求
       stopRestPolling()
     }
 
     const handleWsError = () => {
       wsActive.value = false
-      startRestPolling()
-    }
-
-    const isCryptoMarket = () => {
-      const m = (props.market || '').toLowerCase()
-      return m === 'crypto' || m === '' || m === 'cryptocurrency'
+      startRestPolling({ kick: true, kickDelay: 0 })
     }
 
     const _fetchExchangeId = async () => {
@@ -2258,17 +2889,18 @@ registerOverlay({
       return _cachedExchangeId || 'binance'
     }
 
-    // 启动实时更新
     const startRealtime = async () => {
       stopRealtime()
       const gen = ++_realtimeGeneration
 
       if (!props.realtimeEnabled || !props.symbol || klineData.value.length === 0) return
-
       if (isCryptoMarket()) {
+        startRestPolling({ kick: true, kickDelay: 2500 })
+        if (String(props.marketType || 'spot').toLowerCase() !== 'spot') return
         try {
-          const exchangeId = await _fetchExchangeId()
+          const exchangeId = props.exchangeId || await _fetchExchangeId()
           if (gen !== _realtimeGeneration) return
+          if (!['binance', 'bitget', 'bybit', 'okx', 'gate'].includes(String(exchangeId).toLowerCase())) return
           if (!wsClient) {
             wsClient = new ExchangeKlineWs()
           }
@@ -2280,19 +2912,24 @@ registerOverlay({
             onReconnected: handleWsReconnected
           }, exchangeId)
           wsActive.value = true
+          armWsStaleWatchdog()
         } catch (_) {
           if (gen !== _realtimeGeneration) return
           wsActive.value = false
-          startRestPolling()
+          startRestPolling({ kick: true, kickDelay: 0 })
         }
       } else {
-        startRestPolling()
+        startRestPolling({ kick: true, kickDelay: 800 })
       }
     }
 
-    // 停止实时更新
     const stopRealtime = () => {
       stopRestPolling()
+      clearWsStaleWatchdog()
+      if (realtimeResyncTimer) {
+        clearTimeout(realtimeResyncTimer)
+        realtimeResyncTimer = null
+      }
       if (wsTickRafId != null) {
         cancelAnimationFrame(wsTickRafId)
         wsTickRafId = null
@@ -2304,7 +2941,6 @@ registerOverlay({
       wsActive.value = false
     }
 
-    // --- 图表初始化函数 ---
     const initChart = () => {
       const container = document.getElementById('kline-chart-container')
       if (!container) return
@@ -2327,7 +2963,6 @@ registerOverlay({
         return
       }
 
-      // 如果图表已存在，先销毁
       if (chartRef.value) {
         try {
           clearBacktestOverlays()
@@ -2338,27 +2973,22 @@ registerOverlay({
       volPaneEnsured = false
 
       try {
-        // 初始化 KLineChart
         const container = document.getElementById('kline-chart-container')
         if (!container) {
-          throw new Error('容器元素不存在')
+          throw new Error('K-line chart container is missing')
         }
 
-        // 尝试使用配置选项初始化，看是否支持内置画线工具栏
         try {
-          // 尝试使用第二个参数传入配置选项
           chartRef.value = init(container, {
-            drawingBarVisible: true, // 尝试启用内置画线工具栏
+            drawingBarVisible: true,
             overlay: {
               visible: true
             }
           })
         } catch (e) {
-          // 如果不支持配置选项，使用默认初始化
           chartRef.value = init(container)
         }
 
-        // 如果配置选项方式不支持，尝试调用方法启用画线工具栏
         if (chartRef.value && typeof chartRef.value.setDrawingBarVisible === 'function') {
           chartRef.value.setDrawingBarVisible(true)
         } else if (chartRef.value && typeof chartRef.value.setDrawingBar === 'function') {
@@ -2368,12 +2998,10 @@ registerOverlay({
         }
 
         if (!chartRef.value) {
-          throw new Error('图表初始化失败：无法创建图表实例')
+          throw new Error('K-line chart initialization failed')
         }
 
-        // 调试：输出图表实例的所有方法，检查是否有画线工具栏相关的方法
         if (chartRef.value) {
-          // 检查是否有内置画线工具栏的方法
           if (typeof chartRef.value.setDrawingBarVisible === 'function') {
             chartRef.value.setDrawingBarVisible(true)
           }
@@ -2385,12 +3013,10 @@ registerOverlay({
           }
         }
 
-        // 设置价格精度（在 applyNewData 之前）
         if (typeof chartRef.value.setPriceVolumePrecision === 'function') {
           chartRef.value.setPriceVolumePrecision(pricePrecision.value, 0)
         }
 
-        // 设置主题样式
         updateChartTheme()
         nextTick(() => _ensureWmLayer())
 
@@ -2415,20 +3041,17 @@ registerOverlay({
           container.addEventListener('pointerdown', shiftMeasurePointerDownHandler, true)
         }
 
-        // 数据就绪后：仅首次创建 VOL，之后只 resize，避免重复 createIndicator 叠多层成交量
         if (chartRef.value && typeof chartRef.value.subscribeAction === 'function') {
           chartRef.value.subscribeAction('onDataReady', () => {
             scheduleSyncVolumePaneLayout()
+            const rows = typeof chartRef.value.getDataList === 'function' ? chartRef.value.getDataList() : []
+            emit('load', { barCount: Array.isArray(rows) ? rows.length : 0 })
           })
         }
 
-        // 监听覆盖物创建完成事件，自动退出绘制模式
         if (chartRef.value && typeof chartRef.value.subscribeAction === 'function') {
-          // 监听覆盖物创建完成事件
           chartRef.value.subscribeAction('onOverlayCreated', (overlay) => {
-            // 如果是通过画线工具创建的覆盖物，记录ID并退出绘制模式
             if (activeDrawingTool.value && overlay && overlay.id) {
-              // 检查覆盖物名称是否匹配当前激活的工具
               const toolMap = {
                 line: 'segment',
                 horizontalLine: 'horizontalStraightLine',
@@ -2443,16 +3066,12 @@ registerOverlay({
               }
               const expectedOverlayName = toolMap[activeDrawingTool.value]
 
-              // 测量工具需要等待第二个点完成，不能在 created 阶段就退出绘制模式
               if (expectedOverlayName === 'priceRangeMeasure') {
                 return
               }
-              // 如果覆盖物名称匹配，或者是通过 overrideOverlay 创建的自定义覆盖物
               if (!overlay.name || overlay.name === expectedOverlayName) {
                 addedDrawingOverlayIds.value.push(overlay.id)
-                // 重置激活状态
                 activeDrawingTool.value = null
-                // 退出绘制模式
                 try {
                   if (typeof chartRef.value.overrideOverlay === 'function') {
                     chartRef.value.overrideOverlay(null)
@@ -2463,7 +3082,6 @@ registerOverlay({
             }
           })
 
-          // 监听覆盖物绘制完成事件（某些版本可能使用此事件）
           if (typeof chartRef.value.subscribeAction === 'function') {
             try {
               chartRef.value.subscribeAction('onOverlayComplete', (overlay) => {
@@ -2476,17 +3094,13 @@ registerOverlay({
                   }
                   addedDrawingOverlayIds.value.push(overlay.id)
                   activeDrawingTool.value = null
-                  // 退出绘制模式 - 不调用 overrideOverlay(null)，因为会导致错误
                 }
               })
             } catch (e) {
-              // 如果 onOverlayComplete 不存在，忽略错误
             }
           }
 
-          // 监听覆盖物移除事件
           chartRef.value.subscribeAction('onOverlayRemoved', (overlayId) => {
-            // 从列表中移除
             const index = addedDrawingOverlayIds.value.indexOf(overlayId)
             if (index > -1) {
               addedDrawingOverlayIds.value.splice(index, 1)
@@ -2494,67 +3108,44 @@ registerOverlay({
           })
         }
 
-        // 使用 subscribeAction 监听可见范围变化，手动触发加载更多
-        // 替代 setLoadMoreDataCallback，因为它在某些版本可能不触发
         if (chartRef.value && typeof chartRef.value.subscribeAction === 'function') {
-          // 保存上一次的可见范围，用于检测是否滚动到最左侧
           let lastVisibleFrom = null
-          // 标记是否已经处理过初始化时的可见范围变化
           let initialRangeProcessed = false
 
           chartRef.value.subscribeAction('onVisibleRangeChange', async (data) => {
             if (data && typeof data.from === 'number') {
-              // 如果是初始化时的第一次可见范围变化，只记录，不触发加载
+              if (Date.now() < suppressHistoryRangeUntil) {
+                lastVisibleFrom = data.from
+                return
+              }
+
               if (!initialRangeProcessed) {
                 lastVisibleFrom = data.from
                 initialRangeProcessed = true
-                // 延迟标记图表初始化完成，确保初始化完成后再允许触发加载
                 setTimeout(() => {
                   chartInitialized.value = true
                 }, 1000)
                 return
               }
 
-              // 如果图表还未初始化完成，不触发加载
               if (!chartInitialized.value) {
                 lastVisibleFrom = data.from
                 return
               }
 
-              // 如果正在加载历史数据，且用户尝试继续向左滚动，阻止滚动
-              if (loadingHistory.value && data.from <= 0) {
-                // 尝试将可见范围保持在第一个数据点之后，防止继续向左
-                try {
-                  if (chartRef.value && typeof chartRef.value.setVisibleRange === 'function') {
-                    const dataLength = klineData.value.length
-                    if (dataLength > 0) {
-                      // 获取当前可见范围
-                      const currentRange = chartRef.value.getVisibleRange()
-                      if (currentRange) {
-                        // 计算可见的数据条数
-                        const visibleCount = Math.ceil((currentRange.to - currentRange.from) * dataLength / 100)
-                        // 设置新的可见范围，从第一个数据点开始（索引0对应0%，但我们要稍微向右一点）
-                        // 使用百分比：第一个数据点大约是 0%，我们设置为 0.1% 来防止继续向左
-                        const minFrom = 0.1
-                        const newTo = Math.min(100, minFrom + (visibleCount / dataLength * 100))
-                        chartRef.value.setVisibleRange(minFrom, newTo)
-                      }
-                    }
-                  }
-                } catch (e) {
-                }
+              if (loadingHistory.value) {
+                lastVisibleFrom = data.from
                 return
               }
 
-              // 当滚动到最左侧（索引接近0或小于等于5）时触发加载
-              // 【关键】同时检查 loadingHistory.value 和 loadingHistoryPromise，确保没有正在进行的请求
-              if (data.from <= 5 && !loadingHistory.value && !loadingHistoryPromise && hasMoreHistory.value && chartInitialized.value) {
-                // 两种情况都应触发：
-                // 1. 用户主动向左滚动（lastVisibleFrom > data.from）
-                // 2. from 已经在 0 附近但还有更多历史数据（数据量太少导致初始就在最左侧）
+              const visibleBars = Math.max(1, (data.to || 0) - data.from)
+              const leftThreshold = clampNumber(Math.ceil(visibleBars * 0.08), 3, 18)
+              const reachedLeftEdge = data.from <= leftThreshold
+
+              if (reachedLeftEdge && !loadingHistory.value && !loadingHistoryPromise && hasMoreHistory.value && chartInitialized.value) {
                 const isScrollingLeft = lastVisibleFrom !== null && lastVisibleFrom > data.from
-                const isAlreadyAtEdge = data.from <= 0
-                if (isScrollingLeft || isAlreadyAtEdge) {
+                const canLoadAgain = Date.now() - lastHistoryLoadAt >= HISTORY_LOAD_COOLDOWN_MS
+                if (isScrollingLeft && canLoadAgain) {
                   if (klineData.value.length > 0) {
                     const earliestTimestamp = klineData.value[0].timestamp
                     await loadMoreHistoryDataForScroll(earliestTimestamp)
@@ -2562,15 +3153,12 @@ registerOverlay({
                 }
               }
 
-              // 更新上一次的可见范围
               lastVisibleFrom = data.from
             }
           })
         }
 
-        // 如果有数据，应用数据
         if (klineData.value && klineData.value.length > 0) {
-          // 确保数据格式正确
           const validData = klineData.value.filter(item =>
             item.timestamp &&
             !isNaN(item.open) &&
@@ -2580,29 +3168,24 @@ registerOverlay({
           )
 
           if (validData.length > 0) {
-            // 使用 applyNewData 初始化
             try {
               chartRef.value.applyNewData(validData)
             } catch (e) {
-              // 尝试降级处理
               try {
                 chartRef.value.applyNewData(validData)
               } catch (e2) {
               }
             }
 
-            // 成交量副图由 onDataReady → scheduleSyncVolumePaneLayout 统一处理（仅首次创建 VOL）
-
-            // 延迟更新指标，确保K线先渲染
             nextTick(() => {
-              updateIndicators()
+              maybeUpdateIndicators(true)
             })
           }
         }
 
         window.addEventListener('resize', handleResize)
       } catch (error) {
-        error.value = proxy.$t('dashboard.indicator.error.chartInitFailed') + ': ' + (error.message || '未知错误')
+        error.value = proxy.$t('dashboard.indicator.error.chartInitFailed') + ': ' + (error.message || 'Unknown error')
       }
     }
 
@@ -2621,7 +3204,6 @@ registerOverlay({
       }
     }
 
-    // 更新图表主题
     const updateChartTheme = () => {
       if (!chartRef.value) return
 
@@ -2638,7 +3220,10 @@ registerOverlay({
             size: 1
           },
           vertical: {
-            show: false
+            show: true,
+            color: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(17, 24, 39, 0.045)',
+            style: 'solid',
+            size: 1
           }
         },
         candle: {
@@ -2682,7 +3267,6 @@ registerOverlay({
             downColor: isDark ? '#f6465d' : '#fa541c',
             noChangeColor: theme.borderColor
           },
-          // 若使用面积图类型，关闭末端点动画可减少实时跳动观感
           area: {
             point: { animation: false, animationDuration: 0 }
           }
@@ -2750,26 +3334,720 @@ registerOverlay({
       })
     }
 
-    // --- 注册自定义指标辅助函数 ---
-    const registerCustomIndicator = (name, calcFunc, figures, calcParams = [], precision = -1, shouldOverlay = false) => {
+    const CUSTOM_INDICATOR_RENDER_VERSION = 'r14'
+    const LAMP_FIGURE_TYPES = ['lamp', 'dot', 'point', 'scatter', 'circle']
+
+    const hashCustomIndicatorSignature = (value) => {
+      const text = String(value || '')
+      let hash = 2166136261
+      for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i)
+        hash = Math.imul(hash, 16777619)
+      }
+      return (hash >>> 0).toString(36)
+    }
+
+    const normalizeCustomFigureType = (type) => {
+      const rawType = String(type || 'line').toLowerCase()
+      if (LAMP_FIGURE_TYPES.includes(rawType)) return 'circle'
+      if (['histogram', 'column'].includes(rawType)) return 'bar'
+      if (['circle', 'bar', 'line'].includes(rawType)) return rawType
+      return 'line'
+    }
+
+    const toPositiveNumber = (value, fallback) => {
+      const numeric = Number(value)
+      return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback
+    }
+
+    const getPlotPointValue = (point) => {
+      if (point && typeof point === 'object') {
+        const value = point.value ?? point.y ?? point.data
+        return value == null ? null : value
+      }
+      return point
+    }
+
+    const getPlotPointColor = (point) => {
+      if (point && typeof point === 'object') {
+        return point.color || point.fillColor || point.backgroundColor || null
+      }
+      return null
+    }
+
+    const getPlotPointSize = (point) => {
+      if (point && typeof point === 'object') {
+        const size = Number(point.size ?? point.radius ?? point.r)
+        return Number.isFinite(size) && size > 0 ? size : null
+      }
+      return null
+    }
+
+    const isTruthyLampValue = (value) => {
+      if (value == null) return false
+      if (typeof value === 'boolean') return value
+      if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase()
+        if (!normalized || ['0', 'false', 'off', 'nan', 'none', 'null'].includes(normalized)) return false
+        return true
+      }
+      const numeric = Number(value)
+      return Number.isFinite(numeric) && numeric !== 0
+    }
+
+    const normalizePlotDataSeries = (data, options = {}) => {
+      if (!Array.isArray(data)) return []
+      if (options.forceLamp) {
+        const lane = Number(options.lampLane)
+        const fallbackLane = Number.isFinite(lane) && lane > 0 ? lane : 1
+        return data.map(point => {
+          const value = getPlotPointValue(point)
+          return isTruthyLampValue(value) ? fallbackLane : null
+        })
+      }
+      return data.map(getPlotPointValue)
+    }
+
+    const getKLineTimeKey = (item) => {
+      const raw = Number(item?.timestamp ?? item?.time)
+      if (!Number.isFinite(raw)) return null
+      return raw > 1e10 ? Math.floor(raw / 1000) : Math.floor(raw)
+    }
+
+    const buildAlignedPlotRows = (sourceData, plotDataMap, targetData) => {
+      const sourceRows = Array.isArray(sourceData) ? sourceData : []
+      const targetRows = Array.isArray(targetData) ? targetData : []
+      const sourceIndexByTime = new Map()
+
+      sourceRows.forEach((item, index) => {
+        const timeKey = getKLineTimeKey(item)
+        if (timeKey !== null) {
+          sourceIndexByTime.set(timeKey, index)
+        }
+      })
+
+      return targetRows.map((item, fallbackIndex) => {
+        const timeKey = getKLineTimeKey(item)
+        const sourceIndex = timeKey !== null && sourceIndexByTime.has(timeKey)
+          ? sourceIndexByTime.get(timeKey)
+          : fallbackIndex
+        const dataPoint = {}
+        for (const figureKey in plotDataMap) {
+          const plotData = plotDataMap[figureKey]
+          dataPoint[figureKey] = sourceIndex >= 0 && sourceIndex < plotData.length
+            ? plotData[sourceIndex]
+            : null
+        }
+        return dataPoint
+      })
+    }
+
+    const extractPlotColorSeries = (data) => {
+      if (!Array.isArray(data)) return []
+      return data.map(getPlotPointColor)
+    }
+
+    const extractPlotSizeSeries = (data) => {
+      if (!Array.isArray(data)) return []
+      return data.map(getPlotPointSize)
+    }
+
+    const isLampType = (type) => LAMP_FIGURE_TYPES.includes(String(type || '').toLowerCase())
+
+    const looksLikeLampPlot = (plot) => {
+      if (!plot) return false
+      if (isLampType(plot.type)) return true
+      const name = String(plot.name || plot.title || '').toLowerCase()
+      const lampNamePattern = /(lamp|light|red|green|on|off|bull|bear|signal|state|trend)/
+      if (!lampNamePattern.test(name)) return false
+      const data = Array.isArray(plot.data) ? plot.data : []
+      const sample = data.map(getPlotPointValue).filter(value => value != null).slice(0, 80)
+      if (!sample.length) return true
+      const numericSample = sample.map(Number).filter(Number.isFinite)
+      if (!numericSample.length) return true
+      const uniqueValues = new Set(numericSample.map(value => Number(value.toFixed(6))))
+      const integerish = numericSample.every(value => Math.abs(value - Math.round(value)) < 1e-6)
+      return integerish && uniqueValues.size <= 8
+    }
+
+    // Legacy lane parser kept for compatibility reference while v2 handles current lamp belts.
+    // eslint-disable-next-line no-unused-vars
+    const getLampLaneKey = (plot, plotIdx) => {
+      const rawName = String(plot?.name || plot?.title || `lamp_${plotIdx}`)
+      const key = rawName
+        .replace(/\b(red|green|on|off|bullish|bearish|bull|bear|long|short|up|down|light|lamp)\b/ig, '')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      return key || `lamp_${plotIdx}`
+    }
+
+    const isLampSummaryPlot = (plot) => {
+      const name = String(plot?.name || plot?.title || '').toLowerCase()
+      return /(count|score|total|sum|summary)/.test(name)
+    }
+
+    const getLampLaneKeyV2 = (plot, plotIdx) => {
+      const explicitLabel = plot?.laneLabel ?? plot?.rowLabel ?? plot?.label ?? plot?.group ?? plot?.laneName
+      const rawName = String(explicitLabel || plot?.name || plot?.title || `lamp_${plotIdx}`)
+      const key = rawName
+        .replace(/\b(red|green|on|off|bullish|bearish|bull|bear|long|short|up|down|light|lamp|buy|sell|entry|exit|signal|signals)\b/ig, '')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      return key || `L${plotIdx + 1}`
+    }
+
+    const resolveLampColor = (color, fallback = '#22c55e') => {
+      const normalized = String(color || '').toLowerCase()
+      if (normalized.includes('ff3b30') || normalized.includes('ef4444') || normalized.includes('red')) return '#ff4d4f'
+      if (normalized.includes('35c759') || normalized.includes('22c55e') || normalized.includes('green')) return '#22c55e'
+      return color || fallback
+    }
+
+    const createLampBeltMeta = (plots) => {
+      const laneKeys = []
+      const laneKeyByIndex = new Map()
+
+      plots.forEach((plot, plotIdx) => {
+        if (!looksLikeLampPlot(plot) || isLampSummaryPlot(plot)) return
+        const laneKey = getLampLaneKeyV2(plot, plotIdx)
+        laneKeyByIndex.set(plotIdx, laneKey)
+        if (!laneKeys.includes(laneKey)) laneKeys.push(laneKey)
+      })
+
+      if (laneKeys.length < 3) {
+        return { enabled: false, laneByIndex: new Map(), hiddenIndexes: new Set(), laneCount: 0 }
+      }
+
+      const laneByIndex = new Map()
+      const labelByLane = new Map()
+      laneKeyByIndex.forEach((laneKey, plotIdx) => {
+        const laneIndex = laneKeys.indexOf(laneKey)
+        const lane = laneKeys.length - laneIndex
+        laneByIndex.set(plotIdx, lane)
+        labelByLane.set(lane, laneKey)
+      })
+
+      const hiddenIndexes = new Set()
+      plots.forEach((plot, plotIdx) => {
+        if (isLampSummaryPlot(plot)) hiddenIndexes.add(plotIdx)
+      })
+
+      return { enabled: true, laneByIndex, hiddenIndexes, laneCount: laneKeys.length, labelByLane, laneKeys }
+    }
+
+    const buildCustomPlotFigure = (plot, plotIdx, fallbackName, options = {}) => {
+      const plotName = plot.name || fallbackName || `PLOT_${plotIdx}`
+      const safeKeyBase = String(plotName)
+        .toLowerCase()
+        .replace(/\s+/g, '_')
+        .replace(/[^a-z0-9_]/g, '_')
+        .replace(/^_+|_+$/g, '')
+      const figureKey = safeKeyBase || `plot_${plotIdx}`
+      const figureType = options.forceLamp ? 'bar' : normalizeCustomFigureType(plot.type)
+      const plotColor = plot.color || getIndicatorColor(plotIdx)
+      const pointSize = toPositiveNumber(plot.size ?? plot.radius, ['circle'].includes(figureType) ? 5 : 1.5)
+      const lineSize = toPositiveNumber(plot.lineWidth ?? plot.size, 1.5)
+      const borderSize = toPositiveNumber(plot.borderSize, 1)
+      const styleColor = plotColor
+      const colorKey = `${figureKey}__color`
+      const sizeKey = `${figureKey}__size`
+      const resolveRuntimeStyle = (indicatorData = {}) => {
+        const runtimeColor = indicatorData[colorKey] || styleColor
+        const runtimeSize = toPositiveNumber(indicatorData[sizeKey], pointSize)
+        const style = {
+          color: runtimeColor
+        }
+        const opacity = Number(plot.opacity)
+        if (Number.isFinite(opacity)) {
+          style.opacity = opacity
+        }
+        return { style, runtimeColor, runtimeSize }
+      }
+
+      const figure = {
+        key: figureKey,
+        title: options.forceLamp ? '' : (plot.title === false ? '' : (plot.title || plot.name || plotName)),
+        type: figureType,
+        lamp: options.forceLamp
+          ? {
+              lane: options.lampLane,
+              label: getLampLaneKeyV2(plot, plotIdx),
+              color: resolveLampColor(plotColor),
+              size: pointSize
+            }
+          : null,
+        styles: (data) => {
+          const indicatorData = data?.current?.indicatorData || {}
+          const { style: commonStyle, runtimeColor, runtimeSize } = resolveRuntimeStyle(indicatorData)
+
+          if (figureType === 'circle') {
+            return {
+              ...commonStyle,
+              borderColor: plot.borderColor || runtimeColor,
+              borderSize,
+              r: runtimeSize,
+              radius: runtimeSize
+            }
+          }
+
+          if (figureType === 'bar') {
+            return {
+              ...commonStyle,
+              style: options.forceLamp ? 'fill' : commonStyle.style,
+              borderColor: plot.borderColor || runtimeColor,
+              borderSize: options.forceLamp ? 0 : borderSize
+            }
+          }
+
+          return {
+            ...commonStyle,
+            size: lineSize,
+            style: plot.lineStyle || plot.style || 'solid'
+          }
+        }
+      }
+
+      if (figureType === 'circle') {
+        figure.attrs = ({ coordinate, data }) => {
+          const indicatorData = data?.current || {}
+          const { runtimeSize } = resolveRuntimeStyle(indicatorData)
+          const currentCoordinate = coordinate?.current || {}
+          return {
+            x: currentCoordinate.x,
+            y: currentCoordinate[figureKey],
+            r: runtimeSize
+          }
+        }
+      }
+
+      if (options.forceLamp && figureType === 'bar') {
+        figure.attrs = ({ coordinate, data, barSpace, bounding }) => {
+          const indicatorData = data?.current || {}
+          const currentCoordinate = coordinate?.current || {}
+          const runtimeSize = toPositiveNumber(indicatorData[sizeKey], pointSize)
+          const baseBarWidth = Number(barSpace?.bar ?? barSpace?.gapBar ?? 8)
+          const width = Math.max(3, Math.min(5, (Number.isFinite(baseBarWidth) ? baseBarWidth : 8) * 0.42, runtimeSize * 0.82))
+          const height = Math.max(8, Math.min(12, runtimeSize * 2.15))
+          const reservedLeft = Number(bounding?.left || 0) + 82
+          const x = Number(currentCoordinate.x)
+          if (!Number.isFinite(x) || x < reservedLeft) {
+            return { x: -9999, y: -9999, width: 0, height: 0 }
+          }
+          return {
+            x: x - width / 2,
+            y: currentCoordinate[figureKey] - height / 2,
+            width,
+            height,
+            r: height / 2
+          }
+        }
+      }
+
+      if (figureType === 'bar' && plot.baseValue != null) {
+        figure.baseValue = Number(plot.baseValue)
+      }
+
+      return { figureKey, figure, colorKey, sizeKey }
+    }
+
+    const hasLampStylePlots = (plots, lampBeltMeta = null) => {
+      if (lampBeltMeta?.enabled) return true
+      return Array.isArray(plots) && plots.some(plot => isLampType(plot?.type))
+    }
+
+    const getCustomPaneOptions = (plots, lampBeltMeta = null) => {
+      const lampLaneCount = Number(lampBeltMeta?.laneCount || 0)
+      const lampHeight = Math.max(170, Math.min(280, 82 + lampLaneCount * 22))
+      return {
+        height: hasLampStylePlots(plots, lampBeltMeta) ? lampHeight : 100,
+        dragEnabled: true
+      }
+    }
+
+    const drawRoundedRect = (ctx, x, y, width, height, radius) => {
+      const r = Math.max(0, Math.min(radius, width / 2, height / 2))
+      ctx.beginPath()
+      ctx.moveTo(x + r, y)
+      ctx.lineTo(x + width - r, y)
+      ctx.quadraticCurveTo(x + width, y, x + width, y + r)
+      ctx.lineTo(x + width, y + height - r)
+      ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height)
+      ctx.lineTo(x + r, y + height)
+      ctx.quadraticCurveTo(x, y + height, x, y + height - r)
+      ctx.lineTo(x, y + r)
+      ctx.quadraticCurveTo(x, y, x + r, y)
+      ctx.closePath()
+    }
+
+    // Legacy lamp renderer kept for compatibility reference while v2 handles current lamp belts.
+    // eslint-disable-next-line no-unused-vars
+    const createLampBeltDraw = (lampBeltMeta, displayName) => {
+      if (!lampBeltMeta?.enabled) return null
+      return ({ ctx, indicator, visibleRange, bounding, barSpace, xAxis, yAxis }) => {
+        try {
+          const result = indicator.result || []
+          const figures = (indicator.figures || []).filter(figure => figure?.lamp)
+          if (!figures.length || !result.length) return false
+
+          const isDark = chartTheme.value === 'dark'
+          const leftPad = 12
+          const topPad = 26
+          const bottomPad = 8
+          const labelWidth = 76
+          const chartLeft = bounding.left || 0
+          const chartTop = bounding.top || 0
+          const chartWidth = bounding.width || 0
+          const chartHeight = bounding.height || 0
+          const bodyTop = chartTop + topPad
+          const bodyHeight = Math.max(24, chartHeight - topPad - bottomPad)
+          const rowCount = Math.max(1, Number(lampBeltMeta.laneCount || 0))
+          const rowHeight = bodyHeight / rowCount
+          const baseBarWidth = Number(barSpace?.bar ?? barSpace?.gapBar ?? 8)
+          const lampWidth = Math.max(3, Math.min(5, (Number.isFinite(baseBarWidth) ? baseBarWidth : 8) * 0.42))
+          const lampHeight = Math.max(8, Math.min(12, rowHeight * 0.44))
+          const from = Math.max(0, Math.floor(visibleRange?.from ?? visibleRange?.realFrom ?? 0) - 1)
+          const to = Math.min(result.length - 1, Math.ceil(visibleRange?.to ?? visibleRange?.realTo ?? result.length - 1) + 1)
+
+          ctx.save()
+
+          const panelBg = isDark ? 'rgba(255,255,255,0.018)' : 'rgba(17,24,39,0.022)'
+          const rowBg = isDark ? 'rgba(255,255,255,0.026)' : 'rgba(17,24,39,0.03)'
+          const rowLine = isDark ? 'rgba(255,255,255,0.045)' : 'rgba(17,24,39,0.06)'
+          const labelBg = isDark ? 'rgba(8,12,18,0.72)' : 'rgba(255,255,255,0.84)'
+          const labelBorder = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.10)'
+          const textColor = isDark ? 'rgba(220,226,235,0.82)' : 'rgba(45,55,72,0.84)'
+          const mutedText = isDark ? 'rgba(215,222,232,0.86)' : 'rgba(45,55,72,0.88)'
+
+          drawRoundedRect(ctx, chartLeft + 6, chartTop + 7, Math.max(0, chartWidth - 12), Math.max(0, chartHeight - 14), 8)
+          ctx.fillStyle = panelBg
+          ctx.fill()
+
+          ctx.font = '600 12px Inter, Arial, sans-serif'
+          ctx.fillStyle = textColor
+          ctx.fillText(displayName || indicator.shortName || 'Lamp Belt', chartLeft + leftPad, chartTop + 17)
+
+          ctx.font = '700 10px Inter, Arial, sans-serif'
+          const getLaneY = (lane) => {
+            const numericLane = Number(lane)
+            if (!Number.isFinite(numericLane)) return null
+            const clampedLane = Math.max(1, Math.min(rowCount, numericLane))
+            return bodyTop + (rowCount - clampedLane + 0.5) * rowHeight
+          }
+
+          for (let lane = 1; lane <= rowCount; lane++) {
+            const yCenter = getLaneY(lane)
+            if (!Number.isFinite(yCenter)) continue
+            const rowY = yCenter - rowHeight * 0.38
+            if (lane % 2 === 0) {
+              drawRoundedRect(ctx, chartLeft + 8, rowY, Math.max(0, chartWidth - 16), rowHeight * 0.76, 5)
+              ctx.fillStyle = rowBg
+              ctx.fill()
+            }
+            ctx.beginPath()
+            ctx.moveTo(chartLeft + labelWidth + 8, yCenter)
+            ctx.lineTo(chartLeft + chartWidth - 10, yCenter)
+            ctx.strokeStyle = rowLine
+            ctx.lineWidth = 1
+            ctx.stroke()
+
+            const label = lampBeltMeta.labelByLane?.get(lane) || `L${lane}`
+            const normalizedLabel = String(label)
+              .replace(/[_-]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toUpperCase()
+              .slice(0, 8)
+            drawRoundedRect(ctx, chartLeft + 8, yCenter - 9, labelWidth - 16, 18, 5)
+            ctx.fillStyle = labelBg
+            ctx.fill()
+            ctx.strokeStyle = labelBorder
+            ctx.lineWidth = 1
+            ctx.stroke()
+            ctx.fillStyle = mutedText
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(normalizedLabel, chartLeft + labelWidth / 2, yCenter)
+          }
+
+          const minLampX = chartLeft + labelWidth + 12
+          const maxLampX = chartLeft + chartWidth - 10
+          for (let i = from; i <= to; i++) {
+            const x = xAxis.convertToPixel(i)
+            if (!Number.isFinite(x) || x < minLampX || x > maxLampX) continue
+            const item = result[i] || {}
+            for (const figure of figures) {
+              const lane = Number(item[figure.key])
+              if (!Number.isFinite(lane) || lane < 1 || lane > rowCount) continue
+              const yCenter = getLaneY(lane)
+              if (!Number.isFinite(yCenter)) continue
+              const color = resolveLampColor(item[`${figure.key}__color`] || figure.lamp?.color)
+              const x0 = x - lampWidth / 2
+              const y0 = yCenter - lampHeight / 2
+              drawRoundedRect(ctx, x0, y0, lampWidth, lampHeight, lampWidth / 2)
+              ctx.fillStyle = color
+              ctx.fill()
+            }
+          }
+
+          ctx.font = '700 10px Inter, Arial, sans-serif'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          for (let lane = 1; lane <= rowCount; lane++) {
+            const yCenter = getLaneY(lane)
+            if (!Number.isFinite(yCenter)) continue
+            const label = lampBeltMeta.labelByLane?.get(lane) || `L${lane}`
+            const normalizedLabel = String(label)
+              .replace(/[_-]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toUpperCase()
+              .slice(0, 8)
+            drawRoundedRect(ctx, chartLeft + 8, yCenter - 9, labelWidth - 16, 18, 5)
+            ctx.fillStyle = labelBg
+            ctx.fill()
+            ctx.strokeStyle = labelBorder
+            ctx.lineWidth = 1
+            ctx.stroke()
+            ctx.fillStyle = mutedText
+            ctx.fillText(normalizedLabel, chartLeft + labelWidth / 2, yCenter)
+          }
+
+          ctx.textAlign = 'left'
+          ctx.textBaseline = 'alphabetic'
+
+          ctx.restore()
+          return true
+        } catch (error) {
+          try {
+            ctx.restore()
+          } catch (_) {}
+          return false
+        }
+      }
+    }
+
+    const createLampBeltDrawV2 = (displayName) => {
+      return ({ ctx, indicator, bounding }) => {
+        const lampBelt = indicator?.extendData?.lampBelt
+        if (!lampBelt?.enabled) return false
+
+        try {
+          const isDark = chartTheme.value === 'dark'
+          const chartLeft = Number(bounding?.left || 0)
+          const chartTop = Number(bounding?.top || 0)
+          const chartWidth = Number(bounding?.width || 0)
+          const chartHeight = Number(bounding?.height || 0)
+          const rowCount = Math.max(1, Number(lampBelt.laneCount || 0))
+          if (!chartWidth || !chartHeight || !rowCount) return false
+
+          const leftPad = 12
+          const topPad = 26
+          const bottomPad = 8
+          const labelWidth = 82
+          const bodyTop = chartTop + topPad
+          const bodyHeight = Math.max(24, chartHeight - topPad - bottomPad)
+          const rowHeight = bodyHeight / rowCount
+          const lanes = Array.isArray(lampBelt.lanes) ? lampBelt.lanes : []
+          const labelByLane = new Map(lanes.map(item => [Number(item.lane), item.label]))
+
+          const panelBg = isDark ? 'rgba(255,255,255,0.018)' : 'rgba(17,24,39,0.022)'
+          const rowBg = isDark ? 'rgba(255,255,255,0.026)' : 'rgba(17,24,39,0.03)'
+          const rowLine = isDark ? 'rgba(255,255,255,0.045)' : 'rgba(17,24,39,0.06)'
+          const labelBg = isDark ? 'rgba(8,12,18,0.84)' : 'rgba(255,255,255,0.9)'
+          const labelBorder = isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.12)'
+          const titleColor = isDark ? 'rgba(220,226,235,0.78)' : 'rgba(45,55,72,0.78)'
+          const labelColor = isDark ? 'rgba(226,232,240,0.9)' : 'rgba(31,41,55,0.9)'
+
+          const getLaneY = (lane) => {
+            const numericLane = Number(lane)
+            if (!Number.isFinite(numericLane)) return null
+            const clampedLane = Math.max(1, Math.min(rowCount, numericLane))
+            return bodyTop + (rowCount - clampedLane + 0.5) * rowHeight
+          }
+
+          ctx.save()
+          drawRoundedRect(ctx, chartLeft + 6, chartTop + 7, Math.max(0, chartWidth - 12), Math.max(0, chartHeight - 14), 8)
+          ctx.fillStyle = panelBg
+          ctx.fill()
+
+          ctx.font = '600 12px Inter, Arial, sans-serif'
+          ctx.fillStyle = titleColor
+          ctx.textAlign = 'left'
+          ctx.textBaseline = 'alphabetic'
+          ctx.fillText(displayName || indicator.shortName || 'Lamp Belt', chartLeft + leftPad, chartTop + 17)
+
+          ctx.font = '700 10px Inter, Arial, sans-serif'
+          for (let lane = 1; lane <= rowCount; lane++) {
+            const yCenter = getLaneY(lane)
+            if (!Number.isFinite(yCenter)) continue
+            const rowY = yCenter - rowHeight * 0.38
+            if (lane % 2 === 0) {
+              drawRoundedRect(ctx, chartLeft + 8, rowY, Math.max(0, chartWidth - 16), rowHeight * 0.76, 5)
+              ctx.fillStyle = rowBg
+              ctx.fill()
+            }
+
+            ctx.beginPath()
+            ctx.moveTo(chartLeft + labelWidth + 8, yCenter)
+            ctx.lineTo(chartLeft + chartWidth - 10, yCenter)
+            ctx.strokeStyle = rowLine
+            ctx.lineWidth = 1
+            ctx.stroke()
+
+            const normalizedLabel = String(labelByLane.get(lane) || `L${lane}`)
+              .replace(/[_-]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toUpperCase()
+              .slice(0, 8)
+            drawRoundedRect(ctx, chartLeft + 8, yCenter - 9, labelWidth - 16, 18, 5)
+            ctx.fillStyle = labelBg
+            ctx.fill()
+            ctx.strokeStyle = labelBorder
+            ctx.lineWidth = 1
+            ctx.stroke()
+            ctx.fillStyle = labelColor
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(normalizedLabel, chartLeft + labelWidth / 2, yCenter)
+          }
+
+          ctx.restore()
+        } catch (error) {
+          try {
+            ctx.restore()
+          } catch (_) {}
+        }
+
+        return false
+      }
+    }
+
+    const createLampBeltExtendData = (lampBeltMeta, figures) => {
+      if (!lampBeltMeta?.enabled) return null
+      const lanes = []
+      if (lampBeltMeta.labelByLane && typeof lampBeltMeta.labelByLane.forEach === 'function') {
+        lampBeltMeta.labelByLane.forEach((label, lane) => {
+          lanes.push({ lane, label })
+        })
+      }
+      return {
+        enabled: true,
+        laneCount: lampBeltMeta.laneCount,
+        lanes,
+        figures: (figures || [])
+          .filter(figure => figure?.lamp)
+          .map(figure => ({
+            key: figure.key,
+            lane: figure.lamp.lane,
+            label: figure.lamp.label,
+            color: figure.lamp.color,
+            size: figure.lamp.size
+          }))
+      }
+    }
+
+    const normalizeLampLaneLabel = (label, lane) => {
+      return String(label || `L${lane}`)
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase()
+        .slice(0, 8)
+    }
+
+    const appendLampLaneLabelFigures = (figures, plotDataMap, lampBeltMeta, dataLength) => {
+      if (!lampBeltMeta?.enabled || !lampBeltMeta.labelByLane) return
+      const total = Math.max(0, Number(dataLength || 0))
+      if (!total) return
+
+      lampBeltMeta.labelByLane.forEach((label, lane) => {
+        const numericLane = Number(lane)
+        if (!Number.isFinite(numericLane)) return
+        const labelText = normalizeLampLaneLabel(label, numericLane)
+        const bgKey = `__lamp_lane_${numericLane}_bg`
+        const textKey = `__lamp_lane_${numericLane}_label`
+
+        plotDataMap[bgKey] = Array(total).fill(numericLane)
+        plotDataMap[textKey] = Array(total).fill(numericLane)
+
+        figures.push({
+          key: bgKey,
+          title: '',
+          type: 'rect',
+          attrs: ({ coordinate, bounding }) => {
+            const y = coordinate?.current?.[bgKey]
+            const left = Number(bounding?.left || 0)
+            if (!Number.isFinite(y)) return { x: -9999, y: -9999, width: 0, height: 0 }
+            return {
+              x: left + 8,
+              y: y - 9,
+              width: 58,
+              height: 18
+            }
+          },
+          styles: () => {
+            const isDark = chartTheme.value === 'dark'
+            return {
+              style: 'stroke_fill',
+              color: isDark ? 'rgba(8,12,18,0.86)' : 'rgba(255,255,255,0.92)',
+              borderColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.12)',
+              borderSize: 1
+            }
+          }
+        })
+
+        figures.push({
+          key: textKey,
+          title: '',
+          type: 'text',
+          attrs: ({ coordinate, bounding }) => {
+            const y = coordinate?.current?.[textKey]
+            const left = Number(bounding?.left || 0)
+            if (!Number.isFinite(y)) return { x: -9999, y: -9999, text: '' }
+            return {
+              x: left + 14,
+              y,
+              text: labelText,
+              align: 'left',
+              baseline: 'middle'
+            }
+          },
+          styles: () => ({
+            color: chartTheme.value === 'dark' ? 'rgba(226,232,240,0.94)' : 'rgba(31,41,55,0.92)',
+            size: 10,
+            weight: '700'
+          })
+        })
+      })
+    }
+
+    const createLampBeltTooltip = (displayName) => () => ({
+      name: displayName || 'Lamp Belt',
+      calcParamsText: '',
+      icons: [],
+      values: []
+    })
+
+    const registerCustomIndicator = (name, calcFunc, figures, calcParams = [], precision = -1, shouldOverlay = false, displayName = null, extraConfig = {}) => {
       if (precision < 0) precision = pricePrecision.value
       try {
-        // KLineChart v9 使用 series: 'price' 来标识主图指标
         const indicatorConfig = {
           name,
-          shortName: name, // 添加 shortName
+          shortName: displayName || name,
           calc: calcFunc,
           figures,
           calcParams,
           precision,
-          series: shouldOverlay ? 'price' : 'normal'
+          series: shouldOverlay ? 'price' : 'normal',
+          ...extraConfig
         }
 
         registerIndicator(indicatorConfig)
-        // console.log(`成功注册指标: ${name}, series: ${indicatorConfig.series}`)
         return true
       } catch (err) {
-        // 如果已注册，忽略错误
         if (err.message && err.message.includes('already registered')) {
           return true
         }
@@ -2777,63 +4055,170 @@ registerOverlay({
       }
     }
 
-    // --- 更新指标（KLineChart 版本） ---
+    const normalizeLayerTimestamp = (value, internalData, fallbackIndex = null) => {
+      const raw = value == null ? fallbackIndex : value
+      if (raw == null) return null
+      const numeric = Number(raw)
+      if (!Number.isFinite(numeric)) return null
+      if (Number.isInteger(numeric) && numeric >= 0 && numeric < internalData.length) {
+        const timeValue = internalData[numeric].timestamp || internalData[numeric].time || null
+        if (timeValue == null) return null
+        return timeValue < 1e10 ? timeValue * 1000 : timeValue
+      }
+      return numeric < 1e10 ? numeric * 1000 : numeric
+    }
+
+    const normalizeLayerPrice = (...values) => {
+      for (const value of values) {
+        const numeric = Number(value)
+        if (Number.isFinite(numeric)) return numeric
+      }
+      return null
+    }
+
+    const pushLayerOverlay = (overlayConfig) => {
+      if (!chartRef.value || typeof chartRef.value.createOverlay !== 'function') return
+      try {
+        const overlayId = chartRef.value.createOverlay(overlayConfig, 'candle_pane')
+        if (overlayId) addedSignalOverlayIds.value.push(overlayId)
+      } catch (e) {
+      }
+    }
+
+    const renderIndicatorLayers = (layers, internalData) => {
+      if (!Array.isArray(layers) || !layers.length || !internalData.length) return
+      const lastIndex = internalData.length - 1
+
+      layers.forEach(layer => {
+        if (!layer || typeof layer !== 'object') return
+        const type = String(layer.type || '').toLowerCase()
+
+        if (['zone', 'box', 'rect', 'area'].includes(type)) {
+          const startIndex = layer.startIndex ?? layer.fromIndex ?? layer.index ?? 0
+          const endIndex = layer.endIndex ?? layer.toIndex ?? layer.end ?? lastIndex
+          const start = normalizeLayerTimestamp(layer.start ?? layer.from ?? layer.x1, internalData, startIndex)
+          const end = normalizeLayerTimestamp(layer.end ?? layer.to ?? layer.x2, internalData, endIndex)
+          const top = normalizeLayerPrice(layer.top, layer.high, layer.y1, layer.price1)
+          const bottom = normalizeLayerPrice(layer.bottom, layer.low, layer.y2, layer.price2)
+          if (start == null || end == null || top == null || bottom == null) return
+          pushLayerOverlay({
+            name: 'qdIndicatorZone',
+            points: [
+              { timestamp: start, value: top },
+              { timestamp: end, value: bottom }
+            ],
+            extendData: {
+              text: layer.text || layer.name || '',
+              color: layer.color,
+              fillColor: layer.fillColor,
+              borderColor: layer.borderColor,
+              opacity: layer.opacity,
+              dashed: layer.dashed,
+              fontSize: layer.fontSize,
+              textColor: layer.textColor
+            },
+            lock: true
+          })
+          return
+        }
+
+        if (['line', 'segment', 'level', 'ray'].includes(type)) {
+          const startIndex = layer.startIndex ?? layer.fromIndex ?? layer.index ?? 0
+          const endIndex = layer.endIndex ?? layer.toIndex ?? layer.end ?? lastIndex
+          const start = normalizeLayerTimestamp(layer.start ?? layer.from ?? layer.x1, internalData, startIndex)
+          const end = normalizeLayerTimestamp(layer.end ?? layer.to ?? layer.x2, internalData, endIndex)
+          const y1 = normalizeLayerPrice(layer.y1, layer.price1, layer.price, layer.level)
+          const y2 = normalizeLayerPrice(layer.y2, layer.price2, layer.price, layer.level)
+          if (start == null || end == null || y1 == null || y2 == null) return
+          pushLayerOverlay({
+            name: 'qdIndicatorLine',
+            points: [
+              { timestamp: start, value: y1 },
+              { timestamp: end, value: y2 }
+            ],
+            extendData: {
+              text: layer.text || layer.name || '',
+              color: layer.color,
+              lineWidth: layer.lineWidth,
+              dashed: layer.dashed,
+              fontSize: layer.fontSize,
+              textColor: layer.textColor
+            },
+            lock: true
+          })
+          return
+        }
+
+        if (['label', 'tag', 'note'].includes(type)) {
+          const timestamp = normalizeLayerTimestamp(layer.timestamp ?? layer.time ?? layer.index, internalData, layer.index ?? lastIndex)
+          const price = normalizeLayerPrice(layer.price, layer.value, layer.y)
+          if (timestamp == null || price == null) return
+          pushLayerOverlay({
+            name: 'qdIndicatorLabel',
+            points: [{ timestamp, value: price }],
+            extendData: {
+              text: layer.text || layer.name || '',
+              color: layer.color,
+              fillColor: layer.fillColor,
+              borderColor: layer.borderColor,
+              side: layer.side,
+              fontSize: layer.fontSize,
+              textColor: layer.textColor
+            },
+            lock: true
+          })
+        }
+      })
+    }
+
+    const renderIndicatorSignals = (signalPoints) => {
+      if (!Array.isArray(signalPoints) || !signalPoints.length) return
+      if (!chartRef.value || typeof chartRef.value.createOverlay !== 'function') return
+
+      for (const point of signalPoints) {
+        try {
+          const overlayId = chartRef.value.createOverlay({
+            name: 'signalTag',
+            points: [
+              { timestamp: point.timestamp, value: point.price },
+              { timestamp: point.timestamp, value: point.anchorPrice }
+            ],
+            extendData: {
+              text: point.text,
+              color: point.color,
+              side: point.side,
+              action: point.action,
+              price: point.price,
+              rawPrice: point.rawPrice
+            },
+            lock: true
+          }, 'candle_pane')
+
+          if (overlayId) {
+            addedSignalOverlayIds.value.push(overlayId)
+          }
+        } catch (overlayErr) {
+          // Drawing overlays are best-effort; one failed marker should not break the chart.
+        }
+      }
+    }
+
     const updateIndicators = async () => {
       if (indicatorsUpdating.value) {
+        indicatorsUpdateQueued.value = true
         return
       }
-      // 使用 JSON 序列化/反序列化去除 Vue 2 Observer 的干扰
       if (!chartRef.value || klineData.value.length === 0) {
         return
       }
 
       indicatorsUpdating.value = true
+      const renderCycleId = ++indicatorRenderSeq
+      const previousSignalOverlayIds = [...addedSignalOverlayIds.value]
+      const previousIndicatorIds = [...addedIndicatorIds.value]
+      addedSignalOverlayIds.value = []
+      addedIndicatorIds.value = []
       try {
-      // 1. 移除所有已添加的信号 overlays
-      try {
-        if (addedSignalOverlayIds.value.length > 0 && chartRef.value) {
-          addedSignalOverlayIds.value.forEach(overlayId => {
-            try {
-              if (typeof chartRef.value.removeOverlay === 'function') {
-                chartRef.value.removeOverlay(overlayId)
-              } else if (typeof chartRef.value.removeOverlayById === 'function') {
-                chartRef.value.removeOverlayById(overlayId)
-              }
-            } catch (err) {
-            }
-          })
-          // 清空列表
-          addedSignalOverlayIds.value = []
-        }
-      } catch (e) {
-      }
-
-      // 2. 移除所有已添加的指标
-      try {
-        if (addedIndicatorIds.value.length > 0) {
-          addedIndicatorIds.value.forEach(info => {
-            // info 可以是 { paneId, name } 对象或仅 name 字符串
-            const name = typeof info === 'string' ? info : info.name
-            const paneId = typeof info === 'string' ? undefined : info.paneId
-
-            // 尝试移除指标
-            // KLineChart v9: removeIndicator(paneId, name)
-            if (paneId) {
-              chartRef.value.removeIndicator(paneId, name)
-            } else {
-              // 如果没有 paneId，尝试从主图移除
-              chartRef.value.removeIndicator('candle_pane', name)
-              // 也可以尝试不传 paneId
-              chartRef.value.removeIndicator(name)
-            }
-          })
-          // 清空列表
-          addedIndicatorIds.value = []
-        }
-      } catch (e) {
-      }
-
-      // 转换数据格式（KLineChart 需要内部格式用于计算）
       const internalData = convertToInternalFormat(klineData.value)
       const mainPaneOverlayFigures = []
       const mainPaneOverlayCalcEntries = []
@@ -2850,197 +4235,94 @@ registerOverlay({
         }
       }
 
-      // 遍历所有激活的指标
       for (let idx = 0; idx < props.activeIndicators.length; idx++) {
         const indicator = props.activeIndicators[idx]
         try {
           if (indicator && indicator.visible === false) {
             continue
           }
-          // 处理 Python 指标
           if (indicator.type === 'python') {
             if (!indicator.code) continue
 
             try {
-              // 如果有 calculate 函数，使用它（用于 Python 指标）
               if (indicator.calculate && typeof indicator.calculate === 'function') {
-                const result = await indicator.calculate(internalData, indicator.params || {})
+                const result = await indicator.calculate(internalData, resolvePythonIndicatorParams(indicator))
 
-                // 处理结果中的 plots - 将所有 plots 合并到一个指标中
-                // 注意：signals 不添加到指标中，而是单独处理，避免显示 "n/a"
-                let allPlots = []
-                if (result && result.plots && Array.isArray(result.plots)) {
-                  allPlots = [...result.plots]
-                }
+                const renderResult = normalizeIndicatorRenderResult(result, internalData)
+                const allPlots = [...renderResult.plots]
+                renderIndicatorLayers(renderResult.layers, internalData)
+                renderIndicatorSignals(renderResult.signalPoints)
 
-                // 处理 signals - 使用 KLineChart 的 createOverlay 显示（不添加到指标中）
-                if (result && result.signals && Array.isArray(result.signals)) {
-                  for (const signal of result.signals) {
-                    if (signal.data && Array.isArray(signal.data) && signal.data.length > 0) {
-                      // 统计非空值的数量
-                      const sampleValues = []
-                      for (let i = 0; i < Math.min(signal.data.length, 20); i++) {
-                        const val = signal.data[i]
-                        if (val !== null && val !== undefined && !isNaN(val)) {
-                          if (sampleValues.length < 5) {
-                            sampleValues.push({ index: i, value: val })
-                          }
-                        }
-                      }
-
-                      // 找到所有非空的信号点
-                      const signalPoints = []
-                      for (let i = 0; i < signal.data.length && i < internalData.length; i++) {
-                        const signalValue = signal.data[i]
-                        if (signalValue !== null && signalValue !== undefined && !isNaN(signalValue)) {
-                          const klineItem = internalData[i]
-                          const timestamp = klineItem.timestamp || klineItem.time
-
-                          // 【核心修改】获取当前 K 线的 High 和 Low
-                          // 注意：internalData 已经是你转换过的格式，直接取即可
-                          const highPrice = klineItem.high
-                          const lowPrice = klineItem.low
-
-                          // Signal type: chart only displays indicator signals (buy/sell).
-                          const signalTypeRaw = (signal.type || 'buy')
-                          const signalType = String(signalTypeRaw).toLowerCase()
-                          // Chart only displays indicator signals (no position mgmt / TP/SL / trailing etc).
-                          const allowedSignalTypes = ['buy', 'sell']
-                          if (!allowedSignalTypes.includes(signalType)) {
-                            continue
-                          }
-                          // Buy-side labels are shown below candles; sell-side labels above candles.
-                          const isBuySignal = signalType === 'buy'
-
-                          // Text: prefer per-point textData, otherwise use signal.text, otherwise fallback to B/S.
-                          let pointText = signal.text || (isBuySignal ? 'B' : 'S')
-                          if (signal.textData && signal.textData[i] != null) {
-                            pointText = signal.textData[i]
-                          }
-
-                          signalPoints.push({
-                            timestamp,
-                            price: signalValue,
-                            // 确定锚点价格：买入看 Low，卖出看 High
-                            anchorPrice: isBuySignal ? lowPrice : highPrice,
-                            // side is used for layout/styling; action preserves the original type (buy/sell).
-                            side: isBuySignal ? 'buy' : 'sell',
-                            action: signalType,
-                            color: signal.color || (isBuySignal ? '#00E676' : '#FF5252'),
-                            text: pointText
-                          })
-                        }
-                      }
-
-                      // 使用 KLineChart 的 createOverlay 添加标记
-                      if (signalPoints.length > 0 && chartRef.value) {
-                        for (const point of signalPoints) {
-                          try {
-                            // 确保时间戳是毫秒级
-                            let timestamp = point.timestamp
-                            if (timestamp < 1e10) {
-                              timestamp = timestamp * 1000
-                            }
-
-                            // 只显示 buy 或 sell，不显示金额
-                            const displaySimpleText = point.text
-
-                            // === 使用自定义 signalTag ===
-                            if (typeof chartRef.value.createOverlay === 'function') {
-                              const overlayId = chartRef.value.createOverlay({
-                                name: 'signalTag',
-                                // 【核心修改】传入两个点：
-                                // Point 0: 信号触发价格 (用于画圆点)
-                                // Point 1: K线极值价格 (用于定位标签)
-                                points: [
-                                  { timestamp: timestamp, value: point.price },
-                                  { timestamp: timestamp, value: point.anchorPrice }
-                                ],
-                                extendData: {
-                                  text: displaySimpleText,
-                                  color: point.color,
-                                  side: point.side,
-                                  action: point.action,
-                                  price: point.price
-                                },
-                                lock: true // 锁定防止拖动
-                              }, 'candle_pane') // 绘制在主图
-
-                              if (overlayId) {
-                                addedSignalOverlayIds.value.push(overlayId)
-                              }
-                            }
-                            // === 修改结束 ===
-                          } catch (overlayErr) {
-                          }
-                        }
-                      } else {
-                      }
-                    }
-                  }
-                }
-
-                // 只处理 plots（不包括 signals）
                 if (allPlots.length > 0) {
-                  // 过滤出有效的 plots
                   const validPlots = allPlots.filter(plot => plot.data && Array.isArray(plot.data) && plot.data.length > 0)
 
                   if (validPlots.length > 0) {
-                    // 构建 figures 数组，包含所有 plots
                     const figures = []
                     const plotDataMap = {}
+                    const lampBeltMeta = createLampBeltMeta(validPlots)
+                    const renderPlots = validPlots
+                      .map((plot, plotIdx) => ({ plot, plotIdx }))
+                      .filter(({ plotIdx }) => !lampBeltMeta.hiddenIndexes.has(plotIdx))
 
-                    for (let plotIdx = 0; plotIdx < validPlots.length; plotIdx++) {
-                      const plot = validPlots[plotIdx]
-                      const plotName = plot.name || `PLOT_${plotIdx}_${idx}`
-                      const figureKey = plotName.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '_')
-                      const plotColor = plot.color || getIndicatorColor(plotIdx)
-
-                      // 对于普通 plot，使用原类型或 'line'
-                      const figureType = plot.type || 'line'
-
-                      figures.push({
-                        key: figureKey,
-                        title: plot.name || plotName,
-                        type: figureType,
-                        color: plotColor
+                    for (const { plot, plotIdx } of renderPlots) {
+                      const forceLamp = lampBeltMeta.laneByIndex.has(plotIdx)
+                      const lampLane = lampBeltMeta.laneByIndex.get(plotIdx)
+                      const { figureKey, figure, colorKey, sizeKey } = buildCustomPlotFigure(plot, plotIdx, `PLOT_${plotIdx}_${idx}`, {
+                        forceLamp,
+                        lampLane
                       })
 
-                      plotDataMap[figureKey] = plot.data
+                      figures.push(figure)
+                      plotDataMap[figureKey] = normalizePlotDataSeries(plot.data, {
+                        forceLamp,
+                        lampLane
+                      })
+                      plotDataMap[colorKey] = extractPlotColorSeries(plot.data)
+                      plotDataMap[sizeKey] = extractPlotSizeSeries(plot.data)
                     }
 
-                    // 确定是否叠加在主图上（如果所有 plots 都是 overlay，则叠加）
+                    appendLampLaneLabelFigures(figures, plotDataMap, lampBeltMeta, internalData.length)
+                    const lampBeltExtendData = createLampBeltExtendData(lampBeltMeta, figures)
                     const allOverlay = validPlots.every(plot => plot.overlay !== false)
-                    const pyNameKey = String(indicator.instanceId || indicator.id || `py_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '_')
-                    let customIndicatorName = `${pyNameKey}_combined`
-                    if (result && result.name) {
-                      customIndicatorName = `${pyNameKey}_${String(result.name)}`
+                    let customIndicatorDisplayName = 'Custom Indicator'
+                    if (renderResult.name) {
+                      customIndicatorDisplayName = renderResult.name
                     }
+                    const renderSignature = hashCustomIndicatorSignature(JSON.stringify({
+                      version: CUSTOM_INDICATOR_RENDER_VERSION,
+                      code: indicator.code || '',
+                      plots: validPlots.map(plot => ({
+                        name: plot.name,
+                        title: plot.title,
+                        type: plot.type,
+                        overlay: plot.overlay,
+                        color: plot.color
+                      })),
+                      lampLaneCount: lampBeltMeta.laneCount
+                    }))
+                    const customIndicatorName = `${customIndicatorDisplayName}_${CUSTOM_INDICATOR_RENDER_VERSION}_${renderSignature}_${renderCycleId}`
                     try {
-                      // 注册合并的自定义指标
                       const registered = registerCustomIndicator(
                         customIndicatorName,
-                        (kLineDataList) => {
-                          const result = []
-                          for (let i = 0; i < kLineDataList.length; i++) {
-                            const dataPoint = {}
-                            for (const figureKey in plotDataMap) {
-                              const plotData = plotDataMap[figureKey]
-                              dataPoint[figureKey] = i < plotData.length ? plotData[i] : null
-                            }
-                            result.push(dataPoint)
-                          }
-                          return result
-                        },
+                        (kLineDataList) => buildAlignedPlotRows(internalData, plotDataMap, kLineDataList),
                         figures,
                         [],
                         2,
-                        allOverlay
+                        allOverlay,
+                        customIndicatorDisplayName,
+                        lampBeltMeta.enabled
+                          ? {
+                              minValue: 1,
+                              maxValue: lampBeltMeta.laneCount,
+                              extendData: { lampBelt: lampBeltExtendData },
+                              draw: createLampBeltDrawV2(customIndicatorDisplayName),
+                              createTooltipDataSource: createLampBeltTooltip(customIndicatorDisplayName)
+                            }
+                          : {}
                       )
 
                       if (registered) {
                         if (allOverlay) {
-                          // 主图指标
                           const paneId = chartRef.value.createIndicator(
                             customIndicatorName,
                             false,
@@ -3052,11 +4334,10 @@ registerOverlay({
                             addedIndicatorIds.value.push({ paneId: 'candle_pane', name: customIndicatorName })
                           }
                         } else {
-                          // 副图指标
                           const indicatorId = chartRef.value.createIndicator(
                             customIndicatorName,
                             false,
-                            { height: 100, dragEnabled: true }
+                            getCustomPaneOptions(validPlots, lampBeltMeta)
                           )
                           if (indicatorId) {
                             addedIndicatorIds.value.push({ paneId: indicatorId, name: customIndicatorName })
@@ -3068,215 +4349,104 @@ registerOverlay({
                   }
                 }
               } else {
-                // 如果没有 calculate 函数，直接使用 executePythonStrategy
-                // 构建解密所需的信息
                 const decryptInfo = {
-                  id: indicator.originalId || indicator.id, // 优先使用原始数据库ID
+                  id: indicator.originalId || indicator.id,
                   user_id: indicator.user_id || indicator.userId,
                   is_encrypted: indicator.is_encrypted || indicator.isEncrypted || 0
                 }
                 const pythonResult = await executePythonStrategy(
                   indicator.code,
                   internalData,
-                  indicator.params || {},
-                  decryptInfo // 传递解密信息
+                  resolvePythonIndicatorParams(indicator),
+                  decryptInfo
                 )
 
-                // 处理 plots - 将所有 plots 合并到一个指标中
-                // 注意：signals 不添加到指标中，而是单独处理，避免显示 "n/a"
-                let allPlots = []
-                if (pythonResult && pythonResult.plots && Array.isArray(pythonResult.plots)) {
-                  allPlots = [...pythonResult.plots]
-                }
+                const renderResult = normalizeIndicatorRenderResult(pythonResult, internalData)
+                const allPlots = [...renderResult.plots]
+                renderIndicatorLayers(renderResult.layers, internalData)
+                renderIndicatorSignals(renderResult.signalPoints)
 
-                // 处理 signals - 使用 KLineChart 的 createOverlay 显示（不添加到指标中）
-                if (pythonResult && pythonResult.signals && Array.isArray(pythonResult.signals)) {
-                  for (const signal of pythonResult.signals) {
-                    if (signal.data && Array.isArray(signal.data) && signal.data.length > 0) {
-                      // 统计非空值的数量
-                      const sampleValues = []
-                      for (let i = 0; i < Math.min(signal.data.length, 20); i++) {
-                        const val = signal.data[i]
-                        if (val !== null && val !== undefined && !isNaN(val)) {
-                          if (sampleValues.length < 5) {
-                            sampleValues.push({ index: i, value: val })
-                          }
-                        }
-                      }
-
-                      // 找到所有非空的信号点
-                      const signalPoints = []
-                      for (let i = 0; i < signal.data.length && i < internalData.length; i++) {
-                        const signalValue = signal.data[i]
-                        if (signalValue !== null && signalValue !== undefined && !isNaN(signalValue)) {
-                          const klineItem = internalData[i]
-                          const timestamp = klineItem.timestamp || klineItem.time
-
-                          // 【核心修改】获取当前 K 线的 High 和 Low
-                          // 注意：internalData 已经是你转换过的格式，直接取即可
-                          const highPrice = klineItem.high
-                          const lowPrice = klineItem.low
-
-                          // Signal type: chart only displays indicator signals (buy/sell).
-                          const signalTypeRaw = (signal.type || 'buy')
-                          const signalType = String(signalTypeRaw).toLowerCase()
-                          // Chart only displays indicator signals (no position mgmt / TP/SL / trailing etc).
-                          const allowedSignalTypes = ['buy', 'sell']
-                          if (!allowedSignalTypes.includes(signalType)) {
-                            continue
-                          }
-                          const isBuySignal = signalType === 'buy'
-
-                          // Text: prefer per-point textData, otherwise use signal.text, otherwise fallback to B/S.
-                          let pointText = signal.text || (isBuySignal ? 'B' : 'S')
-                          if (signal.textData && signal.textData[i] != null) {
-                            pointText = signal.textData[i]
-                          }
-
-                          signalPoints.push({
-                            timestamp,
-                            price: signalValue,
-                            // 确定锚点价格：买入看 Low，卖出看 High
-                            anchorPrice: isBuySignal ? lowPrice : highPrice,
-                            side: isBuySignal ? 'buy' : 'sell',
-                            action: signalType,
-                            color: signal.color || (isBuySignal ? '#00E676' : '#FF5252'),
-                            text: pointText
-                          })
-                        }
-                      }
-
-                      // 使用 KLineChart 的 createOverlay 添加标记
-                      if (signalPoints.length > 0 && chartRef.value) {
-                        for (const point of signalPoints) {
-                          try {
-                            // 确保时间戳是毫秒级
-                            let timestamp = point.timestamp
-                            if (timestamp < 1e10) {
-                              timestamp = timestamp * 1000
-                            }
-
-                            // 只显示 buy 或 sell，不显示金额
-                            const displaySimpleText = point.text
-
-                            // === 使用自定义 signalTag ===
-                            if (typeof chartRef.value.createOverlay === 'function') {
-                              const overlayId = chartRef.value.createOverlay({
-                                name: 'signalTag',
-                                // 【核心修改】传入两个点：
-                                // Point 0: 信号触发价格 (用于画圆点)
-                                // Point 1: K线极值价格 (用于定位标签)
-                                points: [
-                                  { timestamp: timestamp, value: point.price },
-                                  { timestamp: timestamp, value: point.anchorPrice }
-                                ],
-                                extendData: {
-                                  text: displaySimpleText,
-                                  color: point.color,
-                                  side: point.side,
-                                  action: point.action,
-                                  price: point.price
-                                },
-                                lock: true // 锁定防止拖动
-                              }, 'candle_pane') // 绘制在主图
-
-                              if (overlayId) {
-                                addedSignalOverlayIds.value.push(overlayId)
-                              }
-                            }
-                            // === 修改结束 ===
-                          } catch (overlayErr) {
-                          }
-                        }
-                      } else {
-                      }
-                    }
-                  }
-                }
-
-                // 只处理 plots（不包括 signals）
                 if (allPlots.length > 0) {
-                  // 过滤出有效的 plots
                   const validPlots = allPlots.filter(plot => plot.data && Array.isArray(plot.data) && plot.data.length > 0)
 
                   if (validPlots.length > 0) {
-                    // 构建 figures 数组，包含所有 plots
                     const figures = []
                     const plotDataMap = {}
+                    const lampBeltMeta = createLampBeltMeta(validPlots)
+                    const renderPlots = validPlots
+                      .map((plot, plotIdx) => ({ plot, plotIdx }))
+                      .filter(({ plotIdx }) => !lampBeltMeta.hiddenIndexes.has(plotIdx))
 
-                    for (let plotIdx = 0; plotIdx < validPlots.length; plotIdx++) {
-                      const plot = validPlots[plotIdx]
-                      const plotName = plot.name || `PLOT_${plotIdx}`
-                      const figureKey = plotName.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '_')
-                      const plotColor = plot.color || getIndicatorColor(plotIdx)
-
-                      // 对于普通 plot，使用原类型或 'line'
-                      const figureType = plot.type || 'line'
-
-                      figures.push({
-                        key: figureKey,
-                        title: plot.name || plotName,
-                        type: figureType,
-                        color: plotColor
+                    for (const { plot, plotIdx } of renderPlots) {
+                      const forceLamp = lampBeltMeta.laneByIndex.has(plotIdx)
+                      const lampLane = lampBeltMeta.laneByIndex.get(plotIdx)
+                      const { figureKey, figure, colorKey, sizeKey } = buildCustomPlotFigure(plot, plotIdx, `PLOT_${plotIdx}`, {
+                        forceLamp,
+                        lampLane
                       })
 
-                      plotDataMap[figureKey] = plot.data
+                      figures.push(figure)
+                      plotDataMap[figureKey] = normalizePlotDataSeries(plot.data, {
+                        forceLamp,
+                        lampLane
+                      })
+                      plotDataMap[colorKey] = extractPlotColorSeries(plot.data)
+                      plotDataMap[sizeKey] = extractPlotSizeSeries(plot.data)
                     }
 
-                    // 确定是否叠加在主图上（如果所有 plots 都是 overlay，则叠加）
+                    appendLampLaneLabelFigures(figures, plotDataMap, lampBeltMeta, internalData.length)
+                    const lampBeltExtendData = createLampBeltExtendData(lampBeltMeta, figures)
                     const allOverlay = validPlots.every(plot => plot.overlay !== false)
-                    const pyNameKey2 = String(indicator.instanceId || indicator.id || `py_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '_')
-                    let customIndicatorName = `${pyNameKey2}_combined`
-                    if (pythonResult && pythonResult.name) {
-                      customIndicatorName = `${pyNameKey2}_${String(pythonResult.name)}`
+                    let customIndicatorDisplayName = 'Custom Indicator'
+                    if (renderResult.name) {
+                      customIndicatorDisplayName = renderResult.name
                     }
+                    const renderSignature = hashCustomIndicatorSignature(JSON.stringify({
+                      version: CUSTOM_INDICATOR_RENDER_VERSION,
+                      code: indicator.code || '',
+                      plots: validPlots.map(plot => ({
+                        name: plot.name,
+                        title: plot.title,
+                        type: plot.type,
+                        overlay: plot.overlay,
+                        color: plot.color
+                      })),
+                      lampLaneCount: lampBeltMeta.laneCount
+                    }))
+                    const customIndicatorName = `${customIndicatorDisplayName}_${CUSTOM_INDICATOR_RENDER_VERSION}_${renderSignature}_${renderCycleId}`
 
                     try {
                       if (allOverlay) {
                         addMainPaneOverlayEntry({
                           signature: `${customIndicatorName}_${idx}`,
                           figures,
-                          calc: () => {
-                            const result = []
-                            for (let i = 0; i < internalData.length; i++) {
-                              const dataPoint = {}
-                              for (const figureKey in plotDataMap) {
-                                const plotData = plotDataMap[figureKey]
-                                dataPoint[figureKey] = i < plotData.length ? plotData[i] : null
-                              }
-                              result.push(dataPoint)
-                            }
-                            return result
-                          }
+                          calc: (kLineDataList) => buildAlignedPlotRows(internalData, plotDataMap, kLineDataList)
                         })
                       } else {
-                        // 注册合并的自定义指标
                         const registered = registerCustomIndicator(
                           customIndicatorName,
-                          (kLineDataList) => {
-                            const result = []
-                            for (let i = 0; i < kLineDataList.length; i++) {
-                              const dataPoint = {}
-                              for (const figureKey in plotDataMap) {
-                                const plotData = plotDataMap[figureKey]
-                                dataPoint[figureKey] = i < plotData.length ? plotData[i] : null
-                              }
-                              result.push(dataPoint)
-                            }
-                            return result
-                          },
+                          (kLineDataList) => buildAlignedPlotRows(internalData, plotDataMap, kLineDataList),
                           figures,
                           [],
                           2,
-                          false
+                          false,
+                          customIndicatorDisplayName,
+                          lampBeltMeta.enabled
+                            ? {
+                                minValue: 1,
+                                maxValue: lampBeltMeta.laneCount,
+                                extendData: { lampBelt: lampBeltExtendData },
+                                draw: createLampBeltDrawV2(customIndicatorDisplayName),
+                                createTooltipDataSource: createLampBeltTooltip(customIndicatorDisplayName)
+                              }
+                            : {}
                         )
 
                         if (registered) {
-                          // 副图指标
                           const indicatorId = chartRef.value.createIndicator(
                             customIndicatorName,
                             false,
-                            { height: 100, dragEnabled: true }
+                            getCustomPaneOptions(validPlots, lampBeltMeta)
                           )
                           if (indicatorId) {
                             addedIndicatorIds.value.push({ paneId: indicatorId, name: customIndicatorName })
@@ -3289,19 +4459,15 @@ registerOverlay({
                 }
               }
             } catch (err) {
-              // Pyodide 加载状态由 worker 服务自动维护（pyodideLoadFailed），此处仅吞掉异常
             }
             continue
           }
-
-          // 注意：calculate 函数可能为 null，因为指标的计算逻辑在 updateIndicators 中通过 id 判断
-          // 所以这里不检查 calculate，而是直接根据 indicator.id 处理
 
           const indicatorStyle = normalizeIndicatorStyle(indicator.style || {}, getIndicatorColor(idx))
           const color = indicatorStyle.color
           const lineWidth = indicatorStyle.lineWidth
           const indicatorInstanceKey = String(indicator.instanceId || `${indicator.id}_${idx}`).replace(/[^a-zA-Z0-9_]/g, '_')
-          const buildUniqueIndicatorName = (baseName) => `${baseName}_${indicatorInstanceKey}`
+          const buildUniqueIndicatorName = (baseName) => `${baseName}_${indicatorInstanceKey}_${renderCycleId}`
           const buildLineFigure = (key, title, figureColor = color, width = lineWidth) => ({
             key,
             title,
@@ -3332,7 +4498,6 @@ registerOverlay({
             }
           })
 
-          // 根据指标类型创建 KLineChart 指标
           if (indicator.id === 'sma' || indicator.id === 'ema') {
             const maType = indicator.id === 'sma' ? 'SMA' : 'EMA'
             const period = indicator.params?.length || indicator.params?.period || 20
@@ -3345,7 +4510,6 @@ registerOverlay({
                 figures: [buildLineFigure(`${figureKey}_${indicatorInstanceKey}`, `${maType}(${period})`, color, lineWidth)],
                 calc: (kLineDataList) => {
                   const p = calcPeriod
-                  // calculateSMA/EMA 需要传入包含 close 属性的对象数组，而不是数字数组
                   const values = maType === 'SMA'
                     ? calculateSMA(kLineDataList, p)
                     : calculateEMA(kLineDataList, p)
@@ -3411,7 +4575,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'bollinger_bands' || indicator.id === 'bb') {
-            // 布林带需要注册自定义指标
             const length = indicator.params?.length || 20
             const mult = indicator.params?.mult || 2
 
@@ -3419,16 +4582,14 @@ registerOverlay({
               addMainPaneOverlayEntry({
                 signature: buildUniqueIndicatorName(`BOLL_${length}_${mult}`),
                 figures: [
-                  buildLineFigure(`upper_${indicatorInstanceKey}`, `上轨(${length},${mult})`, color, lineWidth),
-                  buildLineFigure(`middle_${indicatorInstanceKey}`, `中轨(${length})`, '#8c8c8c', lineWidth),
-                  buildLineFigure(`lower_${indicatorInstanceKey}`, `下轨(${length},${mult})`, color, lineWidth)
+                  buildLineFigure(`upper_${indicatorInstanceKey}`, `Upper(${length},${mult})`, color, lineWidth),
+                  buildLineFigure(`middle_${indicatorInstanceKey}`, `Middle(${length})`, '#8c8c8c', lineWidth),
+                  buildLineFigure(`lower_${indicatorInstanceKey}`, `Lower(${length},${mult})`, color, lineWidth)
                 ],
                 calc: (kLineDataList) => {
                   const currentLength = length
                   const currentMult = mult
-                  // calculateBollingerBands 需要传入包含 close 属性的对象数组
                   const bbResult = calculateBollingerBands(kLineDataList, currentLength, currentMult)
-                  // KLineChart 需要返回对象数组，每个对象的键对应 figures 的 key
                   const result = []
                   for (let i = 0; i < bbResult.length; i++) {
                     result.push({
@@ -3443,7 +4604,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'atr') {
-            // ATR 需要注册自定义指标
             const period = indicator.params?.period || indicator.params?.length || 14
             const customIndicatorName = buildUniqueIndicatorName(`ATR_${period}`)
 
@@ -3458,7 +4618,6 @@ registerOverlay({
                     close: d.close
                   }))
                   const atrValues = calculateATR(data, period)
-                  // 转换为 KLineChart 需要的格式：返回对象数组
                   return atrValues.map(value => ({ atr: value }))
                 },
                 [buildLineFigure('atr', `ATR(${period})`, color, lineWidth)],
@@ -3474,7 +4633,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'williams' || indicator.id === 'williams_r') {
-            // Williams %R 需要注册自定义指标
             const length = indicator.params?.length || 14
             const customIndicatorName = buildUniqueIndicatorName(`WPR_${length}`)
 
@@ -3489,7 +4647,6 @@ registerOverlay({
                     close: d.close
                   }))
                   const wrValues = calculateWilliamsR(data, length)
-                  // 转换为 KLineChart 需要的格式：返回对象数组
                   return wrValues.map(value => ({ wr: value }))
                 },
                 [buildLineFigure('wr', `W%R(${length})`, color, lineWidth)],
@@ -3505,7 +4662,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'mfi') {
-            // MFI 需要注册自定义指标
             const length = indicator.params?.length || 14
             const customIndicatorName = buildUniqueIndicatorName(`MFI_${length}`)
 
@@ -3521,7 +4677,6 @@ registerOverlay({
                     volume: d.volume
                   }))
                   const mfiValues = calculateMFI(data, length)
-                  // 转换为 KLineChart 需要的格式：返回对象数组
                   return mfiValues.map(value => ({ mfi: value }))
                 },
                 [buildLineFigure('mfi', `MFI(${length})`, color, lineWidth)],
@@ -3537,7 +4692,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'cci') {
-            // CCI 需要注册自定义指标
             const length = indicator.params?.length || 20
             const customIndicatorName = buildUniqueIndicatorName(`CCI_${length}`)
 
@@ -3552,7 +4706,6 @@ registerOverlay({
                     close: d.close
                   }))
                   const cciValues = calculateCCI(data, length)
-                  // 转换为 KLineChart 需要的格式：返回对象数组
                   return cciValues.map(value => ({ cci: value }))
                 },
                 [buildLineFigure('cci', `CCI(${length})`, color, lineWidth)],
@@ -3568,7 +4721,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'adx') {
-            // ADX 需要注册自定义指标
             const length = indicator.params?.length || 14
             const customIndicatorName = buildUniqueIndicatorName(`ADX_${length}`)
 
@@ -3583,7 +4735,6 @@ registerOverlay({
                     close: d.close
                   }))
                   const result = calculateADX(data, length)
-                  // 转换为 KLineChart 需要的格式：返回对象数组
                   return result.adx.map(value => ({ adx: value }))
                 },
                 [buildLineFigure('adx', `ADX(${length})`, color, lineWidth)],
@@ -3599,7 +4750,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'obv') {
-            // OBV 需要注册自定义指标
             const customIndicatorName = buildUniqueIndicatorName('OBV')
 
             try {
@@ -3626,7 +4776,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'adosc') {
-            // ADOSC 需要注册自定义指标
             const fast = indicator.params?.fast || 3
             const slow = indicator.params?.slow || 10
             const customIndicatorName = buildUniqueIndicatorName(`ADOSC_${fast}_${slow}`)
@@ -3659,7 +4808,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'ad') {
-            // AD 需要注册自定义指标
             const customIndicatorName = buildUniqueIndicatorName('AD')
 
             try {
@@ -3688,7 +4836,6 @@ registerOverlay({
             } catch (err) {
             }
           } else if (indicator.id === 'kdj') {
-            // KDJ 需要注册自定义指标
             const period = indicator.params?.period || 9
             const kPeriod = indicator.params?.k || 3
             const dPeriod = indicator.params?.d || 3
@@ -3730,7 +4877,6 @@ registerOverlay({
             } catch (err) {
             }
           } else {
-            // 尝试直接用 indicator.id 创建（假设是内置指标名）
             try {
               const indicatorName = indicator.id.toUpperCase()
               const indicatorId = chartRef.value.createIndicator(indicatorName, false, { height: 100, dragEnabled: true })
@@ -3740,13 +4886,12 @@ registerOverlay({
             } catch (err) {
             }
           }
-          // ... 其他指标 ...
         } catch (e) {
         }
       }
       if (mainPaneOverlayFigures.length > 0) {
         try {
-          const combinedName = `QD_MAIN_OVERLAY_${mainPaneOverlaySignatureParts.join('_').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 120)}`
+          const combinedName = `QD_MAIN_OVERLAY_${mainPaneOverlaySignatureParts.join('_').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 120)}_${renderCycleId}`
           const registered = registerCustomIndicator(
             combinedName,
             (kLineDataList) => {
@@ -3777,9 +4922,29 @@ registerOverlay({
         } catch (e) {
         }
       }
+      const renderedCount = addedSignalOverlayIds.value.length + addedIndicatorIds.value.length
+      const activeIndicatorCount = Array.isArray(props.activeIndicators) ? props.activeIndicators.length : 0
+      if (renderedCount > 0 || activeIndicatorCount === 0) {
+        removeSignalOverlayBatch(previousSignalOverlayIds)
+        removeIndicatorBatch(previousIndicatorIds)
+      } else {
+        addedSignalOverlayIds.value = previousSignalOverlayIds
+        addedIndicatorIds.value = previousIndicatorIds
+      }
+      } catch (e) {
+        removeSignalOverlayBatch(addedSignalOverlayIds.value)
+        removeIndicatorBatch(addedIndicatorIds.value)
+        addedSignalOverlayIds.value = previousSignalOverlayIds
+        addedIndicatorIds.value = previousIndicatorIds
       } finally {
         indicatorsUpdating.value = false
         emit('indicators-updated')
+        if (indicatorsUpdateQueued.value) {
+          indicatorsUpdateQueued.value = false
+          setTimeout(() => {
+            updateIndicators()
+          }, 0)
+        }
       }
     }
 
@@ -3815,12 +4980,13 @@ registerOverlay({
       loadKlineData()
     }
 
-    // 生命周期
-    watch(() => props.symbol, () => {
-      if (props.symbol) {
-        loadKlineData()
-      }
-    })
+    watch(
+      () => [props.market, props.symbol, props.timeframe, props.exchangeId, props.marketType, props.instrumentId, props.initialBeforeTime, props.initialLimit],
+      () => {
+        if (props.symbol) loadKlineData()
+      },
+      { immediate: true }
+    )
     watch(() => props.theme, (newTheme) => {
       chartTheme.value = newTheme
       if (chartRef.value) {
@@ -3830,22 +4996,8 @@ registerOverlay({
       nextTick(() => _ensureWmLayer())
     })
 
-    watch(() => props.market, () => {
-      if (props.symbol) {
-        loadKlineData()
-      }
-    })
-
-    watch(() => props.timeframe, () => {
-      if (props.symbol) {
-        loadKlineData()
-      }
-    })
-
     watch(() => props.activeIndicators, (newVal, oldVal) => {
-      // 当指标列表变化时，重新渲染图表
       if (chartRef.value && klineData.value.length > 0) {
-        // 使用 nextTick 确保 DOM 更新完成后再更新图表
         nextTick(() => {
           if (chartRef.value) {
             updateIndicators()
@@ -3869,14 +5021,11 @@ registerOverlay({
     })
 
     onMounted(async () => {
-      // 优先使用 props.theme（从 Vuex store 获取），确保与系统主题同步
-      // 使用 nextTick 确保 props 已经正确传递
       await nextTick()
       if (props.theme && (props.theme === 'dark' || props.theme === 'light')) {
         chartTheme.value = props.theme
       }
 
-      // 预热 Pyodide Worker（不阻塞首屏；失败状态会通过 pyodideLoadFailed 反映）
       prewarmPyodide()
 
       nextTick(() => {
@@ -3915,7 +5064,7 @@ registerOverlay({
       })
     })
 
-    // ── Watermark (multi-layer, tamper-resistant) ──
+    // Watermark layer with a lightweight tamper check.
     const _wmText = [81, 117, 97, 110, 116, 68, 105, 110, 103, 101, 114].map(c => String.fromCharCode(c)).join('')
     const _wmSub = [113, 117, 97, 110, 116, 100, 105, 110, 103, 101, 114, 46, 99, 111, 109].map(c => String.fromCharCode(c)).join('')
 
@@ -4083,7 +5232,6 @@ registerOverlay({
 </script>
 
 <style lang="less" scoped>
-/* 左侧图表容器 */
 .chart-left {
   width: 70% !important;
   flex: 0 0 70% !important;
@@ -4098,6 +5246,13 @@ registerOverlay({
     background: #141414;
     border-right-color: #2a2a2a;
   }
+}
+
+.chart-left.chart-left--full {
+  width: 100% !important;
+  min-width: 100% !important;
+  flex: 1 1 100% !important;
+  border-right: none;
 }
 
 .chart-wrapper {
@@ -4115,7 +5270,6 @@ registerOverlay({
   }
 }
 
-/* 画线工具工具栏 */
 .drawing-toolbar {
   flex-shrink: 0;
   width: 40px;
@@ -4156,7 +5310,7 @@ registerOverlay({
 
 .drawing-tool-btn:hover {
   background: #f0f2f5;
-  color: #1890ff;
+  color: var(--primary-color, #1890ff);
 }
 
 .chart-left.theme-dark .drawing-tool-btn:hover {
@@ -4166,8 +5320,8 @@ registerOverlay({
 
 .drawing-tool-btn.active {
   background: #e6f7ff;
-  color: #1890ff;
-  border: 1px solid #1890ff;
+  color: var(--primary-color, #1890ff);
+  border: 1px solid var(--primary-color, #1890ff);
 }
 
 .chart-left.theme-dark .drawing-tool-btn.active {
@@ -4181,7 +5335,6 @@ registerOverlay({
   height: 20px;
 }
 
-/* 指标工具栏 */
 .indicator-toolbar {
   flex-shrink: 0;
   display: flex;
@@ -4201,7 +5354,7 @@ registerOverlay({
 }
 
 .indicator-toolbar::-webkit-scrollbar {
-  display: none; /* Chrome Safari */
+  display: none;
   width: 0;
   height: 0;
 }
@@ -4264,7 +5417,7 @@ registerOverlay({
 }
 
 .indicator-active-chip__action:hover {
-  color: #1890ff;
+  color: var(--primary-color, #1890ff);
 }
 
 .chart-left.theme-dark .indicator-active-chip__action {
@@ -4312,76 +5465,75 @@ registerOverlay({
   color: #8c8c8c;
 }
 
-/deep/ .indicator-editor-modal--dark .ant-modal-content {
+::v-deep .indicator-editor-modal--dark .ant-modal-content {
   background: #1f1f1f;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
 }
 
-/deep/ .indicator-editor-modal--dark .ant-modal-header {
+::v-deep .indicator-editor-modal--dark .ant-modal-header {
   background: #1f1f1f;
   border-bottom: 1px solid #303030;
 }
 
-/deep/ .indicator-editor-modal--dark .ant-modal-title {
+::v-deep .indicator-editor-modal--dark .ant-modal-title {
   color: rgba(255, 255, 255, 0.9);
 }
 
-/deep/ .indicator-editor-modal--dark .ant-modal-close {
+::v-deep .indicator-editor-modal--dark .ant-modal-close {
   color: rgba(255, 255, 255, 0.45);
 }
 
-/deep/ .indicator-editor-modal--dark .ant-modal-close:hover {
+::v-deep .indicator-editor-modal--dark .ant-modal-close:hover {
   color: rgba(255, 255, 255, 0.85);
 }
 
-/deep/ .indicator-editor-modal--dark .ant-modal-body {
+::v-deep .indicator-editor-modal--dark .ant-modal-body {
   background: #1f1f1f;
 }
 
-/deep/ .indicator-editor-modal--dark .ant-modal-footer {
+::v-deep .indicator-editor-modal--dark .ant-modal-footer {
   background: #1f1f1f;
   border-top: 1px solid #303030;
 }
 
-/deep/ .indicator-editor-modal--dark .ant-input-number {
+::v-deep .indicator-editor-modal--dark .ant-input-number {
   background: #141414;
   border-color: #434343;
 }
 
-/deep/ .indicator-editor-modal--dark .ant-input-number-input {
+::v-deep .indicator-editor-modal--dark .ant-input-number-input {
   background: transparent;
   color: rgba(255, 255, 255, 0.88);
 }
 
-/deep/ .indicator-editor-modal--dark .ant-input-number-handler-wrap {
+::v-deep .indicator-editor-modal--dark .ant-input-number-handler-wrap {
   background: #141414;
   border-left-color: #303030;
 }
 
-/deep/ .indicator-editor-modal--dark .ant-input-number-handler {
+::v-deep .indicator-editor-modal--dark .ant-input-number-handler {
   color: rgba(255, 255, 255, 0.45);
 }
 
-/deep/ .indicator-editor-modal--dark .ant-input-number:hover,
-/deep/ .indicator-editor-modal--dark .ant-input-number-focused {
-  border-color: #177ddc;
+::v-deep .indicator-editor-modal--dark .ant-input-number:hover,
+::v-deep .indicator-editor-modal--dark .ant-input-number-focused {
+  border-color: var(--primary-color-active, #177ddc);
 }
 
-/deep/ .indicator-editor-modal--dark .indicator-editor-field__label {
+::v-deep .indicator-editor-modal--dark .indicator-editor-field__label {
   color: rgba(255, 255, 255, 0.88);
 }
 
-/deep/ .indicator-editor-modal--dark .indicator-editor-field__hint,
-/deep/ .indicator-editor-modal--dark .indicator-editor-empty {
+::v-deep .indicator-editor-modal--dark .indicator-editor-field__hint,
+::v-deep .indicator-editor-modal--dark .indicator-editor-empty {
   color: rgba(255, 255, 255, 0.45);
 }
 
-/deep/ .indicator-editor-modal--dark .indicator-editor-color {
+::v-deep .indicator-editor-modal--dark .indicator-editor-color {
   background: #141414;
   border-color: #434343;
 }
 
-/* 图表内容区域 */
 .chart-content-area {
   flex: 1;
   display: flex;
@@ -4432,8 +5584,8 @@ registerOverlay({
 }
 
 .indicator-btn:hover {
-  color: #1890ff;
-  border-color: #1890ff;
+  color: var(--primary-color, #1890ff);
+  border-color: var(--primary-color, #1890ff);
   background: #f0f8ff;
 }
 
@@ -4444,9 +5596,9 @@ registerOverlay({
 }
 
 .indicator-btn.active {
-  color: #1890ff;
+  color: var(--primary-color, #1890ff);
   background: #fff;
-  border-color: #1890ff;
+  border-color: var(--primary-color, #1890ff);
   border-width: 2px;
   box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.1);
 }
@@ -4461,7 +5613,7 @@ registerOverlay({
 .kline-chart-container {
   flex: 1;
   width: 100%;
-  min-width: 0; /* 防止 flex 子元素溢出 */
+  min-width: 0;
   background: #fff;
   transition: background-color 0.3s;
   touch-action: pan-x pan-y;
@@ -4489,6 +5641,28 @@ registerOverlay({
 
 .chart-left.theme-dark .chart-overlay {
   background: rgba(20, 20, 20, 0.95);
+}
+
+.chart-refresh-indicator {
+  position: absolute;
+  top: 92px;
+  right: 16px;
+  display: flex;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  z-index: 3;
+  pointer-events: none;
+}
+
+.chart-left.theme-dark .chart-refresh-indicator {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(32, 32, 32, 0.9);
 }
 
 .error-box {
@@ -4584,7 +5758,6 @@ registerOverlay({
   color: #787b86;
 }
 
-/* 历史数据加载提示 */
 .history-loading-hint {
   position: absolute;
   left: 20px;
@@ -4617,44 +5790,43 @@ registerOverlay({
   margin-left: 4px;
 }
 
-/* 移动端适配 */
 @media (max-width: 768px) {
   .drawing-toolbar {
-    display: none; /* 移动端隐藏画线工具栏 */
+    display: none;
   }
 
   .indicator-toolbar {
-    padding-left: 12px; /* 移动端恢复原始padding */
-    flex-wrap: nowrap; /* 手机端不换行，只显示一行 */
-    overflow-x: auto; /* 允许横向滚动 */
-    overflow-y: hidden; /* 禁止纵向滚动 */
-    scrollbar-width: none; /* Firefox 隐藏滚动条 */
-    -ms-overflow-style: none; /* IE 10+ 隐藏滚动条 */
-    -webkit-overflow-scrolling: touch; /* iOS 平滑滚动 */
+    padding-left: 12px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
   }
 
   .indicator-toolbar::-webkit-scrollbar {
-    display: none; /* Chrome Safari 隐藏滚动条 */
+    display: none;
     width: 0;
     height: 0;
   }
 
   .indicator-btn {
-    flex-shrink: 0; /* 按钮不收缩，保持原始大小 */
+    flex-shrink: 0;
   }
 }
 
 @media (max-width: 1200px) {
   .drawing-toolbar {
-    display: none; /* 移动端隐藏画线工具栏 */
+    display: none;
   }
 
   .indicator-toolbar {
-    padding-left: 12px; /* 移动端恢复原始padding */
+    padding-left: 12px;
   }
 
   .kline-chart-container {
-    margin-left: 0; /* 移动端恢复原始margin */
+    margin-left: 0;
   }
 
   .chart-left {
@@ -4708,7 +5880,7 @@ registerOverlay({
   }
 
   .kline-chart-container {
-    height: calc(100% - 45px) !important; /* 减去工具栏高度 */
+    height: calc(100% - 45px) !important;
     min-height: 350px !important;
     max-height: calc(100% - 45px) !important;
   }
@@ -4728,7 +5900,7 @@ registerOverlay({
   }
 
   .kline-chart-container {
-    height: calc(100% - 45px) !important; /* 减去工具栏高度 */
+    height: calc(100% - 45px) !important;
     min-height: 300px !important;
     max-height: calc(100% - 45px) !important;
   }

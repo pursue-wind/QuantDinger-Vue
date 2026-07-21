@@ -1,6 +1,5 @@
 <template>
   <div class="settings-page" :class="{ 'theme-dark': isDarkTheme }">
-    <!-- 重启提示 -->
     <a-alert
       v-if="showRestartTip"
       class="restart-alert"
@@ -27,7 +26,6 @@
 
     <a-spin :spinning="loading">
       <div class="settings-layout">
-        <!-- 左侧分组导航 -->
         <aside class="settings-nav">
           <div class="settings-search">
             <a-input
@@ -54,9 +52,7 @@
           </a-menu>
         </aside>
 
-        <!-- 右侧详情区 -->
         <section class="settings-detail">
-          <!-- 搜索模式：摊平展示所有命中项 -->
           <div v-if="searchKeyword.trim()" class="settings-detail-inner">
             <div class="detail-header">
               <a-icon type="search" class="detail-icon" />
@@ -69,7 +65,7 @@
               :description="emptySearchLabel"
               style="margin-top: 48px;"
             />
-            <a-form v-else :form="form" layout="vertical" class="settings-form">
+            <a-form v-else :form="form" layout="vertical" class="settings-form" autocomplete="off">
               <a-row :gutter="24">
                 <a-col
                   v-for="entry in searchResults"
@@ -110,7 +106,12 @@
                       <a-input
                         v-decorator="[entry.item.key, { initialValue: getFieldValue(entry.groupKey, entry.item.key) }]"
                         :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : ''"
-                        :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
+                        :name="getSafeInputName(entry.item)"
+                        :autocomplete="getAutocomplete(entry.item)"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        data-bwignore="true"
+                        data-form-type="other"
                         allowClear
                       />
                     </template>
@@ -118,9 +119,17 @@
                       <div class="password-field">
                         <a-input
                           v-decorator="[entry.item.key, { initialValue: getFieldValue(entry.groupKey, entry.item.key) }]"
-                          :type="passwordVisible[entry.item.key] ? 'text' : 'password'"
-                          :placeholder="$t('settings.inputApiKey')"
-                          :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
+                          type="text"
+                          :class="{ 'secret-masked-input': !passwordVisible[entry.item.key] }"
+                          :placeholder="getSecretPlaceholder(entry.groupKey, entry.item)"
+                          :name="getSafeInputName(entry.item)"
+                          :autocomplete="getAutocomplete(entry.item)"
+                          spellcheck="false"
+                          autocapitalize="off"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
+                          data-bwignore="true"
+                          data-form-type="other"
                           allowClear
                         >
                           <a-icon
@@ -136,21 +145,18 @@
                       <a-input-number
                         v-decorator="[entry.item.key, { initialValue: getNumberValue(entry.groupKey, entry.item.key, entry.item.default) }]"
                         :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : ''"
-                        :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
                         style="width: 100%"
                       />
                     </template>
                     <template v-else-if="entry.item.type === 'boolean'">
                       <a-switch
                         v-decorator="[entry.item.key, { valuePropName: 'checked', initialValue: getBoolValue(entry.groupKey, entry.item.key, entry.item.default) }]"
-                        :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
                       />
                     </template>
                     <template v-else-if="entry.item.type === 'select'">
                       <a-select
-                        v-decorator="[entry.item.key, { initialValue: getSelectInitialValue(entry.groupKey, entry.item) }]"
+                        v-decorator="[entry.item.key, { initialValue: getFieldValue(entry.groupKey, entry.item.key) || entry.item.default }]"
                         :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : $t('settings.pleaseSelect')"
-                        :disabled="isReadOnlySetting(entry.groupKey, entry.item)"
                       >
                         <a-select-option
                           v-for="opt in getSelectOptions(entry.item)"
@@ -161,7 +167,47 @@
                         </a-select-option>
                       </a-select>
                     </template>
-                    <div class="field-default" v-if="shouldShowFieldDefault(entry.groupKey, entry.item)">
+                    <template v-else-if="entry.item.type === 'market_multiselect'">
+                      <a-checkbox-group
+                        v-decorator="[entry.item.key, { initialValue: getCsvListValue(entry.groupKey, entry.item.key, entry.item.default) }]"
+                        class="market-module-grid"
+                      >
+                        <div
+                          v-for="market in getMarketModuleRows(entry.item)"
+                          :key="market.key"
+                          class="market-module-row"
+                        >
+                          <div class="market-module-main">
+                            <a-checkbox :value="market.key">
+                              <span class="market-module-label">{{ marketModuleLabel(market) }}</span>
+                            </a-checkbox>
+                            <a-tag :color="marketStatusColor(market.status)">
+                              {{ marketStatusText(market.status) }}
+                            </a-tag>
+                          </div>
+                          <div class="market-module-desc">{{ marketModuleDescription(market) }}</div>
+                          <div class="market-module-meta">
+                            <span>{{ market.symbol_hint }}</span>
+                            <span v-if="market.live_brokers && market.live_brokers.length">
+                              {{ marketLiveText(market) }}
+                            </span>
+                            <span v-else>{{ marketResearchOnlyText() }}</span>
+                          </div>
+                          <div v-if="market.data_sources && market.data_sources.length" class="market-data-source-list">
+                            <span
+                              v-for="source in market.data_sources"
+                              :key="source.key"
+                              class="market-data-source"
+                              :class="{ configured: source.configured, missing: !source.configured && (source.required || source.recommended) }"
+                            >
+                              {{ marketSourceLabel(source) }}
+                              <small>{{ sourceStatusText(source) }}</small>
+                            </span>
+                          </div>
+                        </div>
+                      </a-checkbox-group>
+                    </template>
+                    <div class="field-default" v-if="entry.item.default && entry.item.type !== 'boolean' && entry.item.type !== 'password'">
                       {{ $t('settings.default') }}: {{ entry.item.default }}
                     </div>
                   </a-form-item>
@@ -170,7 +216,6 @@
             </a-form>
           </div>
 
-          <!-- 正常模式：只显示当前选中分组 -->
           <div v-else-if="currentGroup" class="settings-detail-inner">
             <div class="detail-header">
               <a-icon :type="currentGroup.icon || getGroupIcon(activeGroupKey)" class="detail-icon" />
@@ -179,85 +224,138 @@
               </h3>
             </div>
 
-            <a-form :form="form" layout="vertical" class="settings-form">
-              <div v-if="activeGroupKey === 'ai'" class="ai-settings-panel">
-                <div class="ai-runtime-panel">
-                  <div class="ai-runtime-header">
-                    <div>
-                      <h4>
-                        <a-icon type="api" />
-                        {{ tOr('settings.aiApi.title', 'ai-api runtime') }}
-                      </h4>
-                      <p>{{ tOr('settings.aiApi.subtitle', 'Auth Center user identity resolves the ai-api runtime on the server.') }}</p>
+            <div v-if="activeGroupKey === 'market_catalog'" class="market-catalog-panel">
+              <div class="catalog-action-row">
+                <div>
+                  <h4>{{ $t('settings.marketCatalog.overviewTitle') }}</h4>
+                  <p>{{ $t('settings.marketCatalog.description') }}</p>
+                </div>
+                <a-button type="primary" :loading="catalogSyncing" @click="handleCatalogSync">
+                  <a-icon type="sync" />
+                  {{ catalogRunning ? $t('settings.marketCatalog.syncing') : $t('settings.marketCatalog.syncNow') }}
+                </a-button>
+              </div>
+              <a-alert v-if="catalogLatest" showIcon :type="catalogStatusType" :message="catalogStatusLabel" :description="catalogStatusDescription" />
+              <a-spin :spinning="catalogLoading">
+                <a-row :gutter="16" class="catalog-stats">
+                  <a-col :xs="12" :md="6"><a-statistic :title="$t('settings.marketCatalog.activeRecords')" :value="catalogMetric('active')" /></a-col>
+                  <a-col :xs="12" :md="6"><a-statistic :title="$t('settings.marketCatalog.uniqueSymbols')" :value="catalogMetric('symbols')" /></a-col>
+                  <a-col :xs="12" :md="6"><a-statistic :title="$t('settings.marketCatalog.equityContracts')" :value="catalogMetric('equities')" /></a-col>
+                  <a-col :xs="12" :md="6"><a-statistic :title="$t('settings.marketCatalog.rwaContracts')" :value="catalogMetric('rwa')" /></a-col>
+                </a-row>
+                <div class="catalog-section-title">{{ $t('settings.marketCatalog.venueCoverage') }}</div>
+                <div class="catalog-table-wrap">
+                  <table class="catalog-table">
+                    <thead><tr><th>{{ $t('settings.marketCatalog.exchange') }}</th><th>{{ $t('settings.marketCatalog.spot') }}</th><th>{{ $t('settings.marketCatalog.swap') }}</th><th>{{ $t('settings.marketCatalog.syncResult') }}</th></tr></thead>
+                    <tbody>
+                      <tr v-for="venue in catalogVenueRows" :key="venue.exchange">
+                        <td>{{ venue.label }}</td><td>{{ venue.spot }}</td><td>{{ venue.swap }}</td>
+                        <td><a-tag :color="venue.statusColor">{{ venue.statusLabel }}</a-tag></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <a-collapse v-if="catalogFailures.length" class="catalog-failures">
+                  <a-collapse-panel key="failures" :header="$t('settings.marketCatalog.failureDetails')">
+                    <div v-for="item in catalogFailures" :key="`${item.exchange}-${item.market_type}`" class="catalog-failure-item">
+                      <strong>{{ item.exchange }} · {{ item.market_type === 'spot' ? $t('settings.marketCatalog.spot') : $t('settings.marketCatalog.swap') }}</strong>
+                      <span>{{ cleanCatalogError(item.error) }}</span>
                     </div>
-                    <div class="ai-runtime-actions">
-                      <a-tag :color="isAiApiProvider ? 'green' : 'orange'">
-                        {{ currentLlmProviderLabel }}
-                      </a-tag>
-                      <a-button size="small" ghost type="primary" :loading="aiRuntimeLoading" @click="loadAiRuntimeStatus">
-                        <a-icon type="sync" />
-                        {{ tOr('settings.aiApi.refreshRuntime', 'Refresh') }}
-                      </a-button>
-                    </div>
+                  </a-collapse-panel>
+                </a-collapse>
+                <div class="catalog-section-title">{{ $t('settings.marketCatalog.marketOverview') }}</div>
+                <div class="catalog-market-grid">
+                  <div v-for="market in catalogMarkets" :key="market.market" class="catalog-market-item">
+                    <span>{{ market.market }}</span><strong>{{ Number(market.active || 0).toLocaleString() }}</strong>
                   </div>
-                  <a-row :gutter="[16, 16]" class="ai-runtime-metrics">
-                    <a-col :xs="24" :sm="12" :md="6">
+                </div>
+                <a-divider />
+                <div class="catalog-action-row universe-sync-header">
+                  <div>
+                    <h4>{{ $t('settings.universeSync.title') }}</h4>
+                    <p>{{ $t('settings.universeSync.description') }}</p>
+                  </div>
+                  <a-button type="primary" :loading="universeSyncing" @click="handleUniverseSync">
+                    <a-icon type="sync" />
+                    {{ universeSyncing ? $t('settings.universeSync.syncing') : $t('settings.universeSync.sync') }}
+                  </a-button>
+                </div>
+                <a-spin :spinning="universeLoading">
+                  <a-checkbox-group v-model="selectedUniverseCodes" class="universe-sync-list">
+                    <div v-for="item in systemUniverseRows" :key="item.id" class="universe-sync-row">
+                      <a-checkbox v-if="syncableUniverseCodes.includes(item.code)" :value="item.code" />
+                      <span v-else class="universe-checkbox-spacer" />
+                      <div class="universe-sync-name"><strong>{{ universeAdminLabel(item) }}</strong><span>{{ item.market }}</span></div>
+                      <div><span>{{ $t('settings.universeSync.members') }}</span><strong>{{ Number(item.member_count || 0).toLocaleString() }}</strong></div>
+                      <div><span>{{ $t('settings.universeSync.version') }}</span><strong>{{ item.source_version || universeSnapshotDate(item) }}</strong></div>
+                      <div><span>{{ $t('settings.universeSync.historyFrom') }}</span><strong>{{ item.history_from || '-' }}</strong></div>
+                      <a-tag :color="item.status === 'active' ? 'green' : 'orange'">{{ item.status }}</a-tag>
+                    </div>
+                  </a-checkbox-group>
+                </a-spin>
+              </a-spin>
+            </div>
+
+            <div v-if="activeGroupKey === 'ai' && currentLlmProvider === 'openrouter'" class="openrouter-balance-card">
+              <a-card size="small" :bordered="false">
+                <div class="balance-header">
+                  <span class="balance-title">
+                    <a-icon type="wallet" style="margin-right: 6px;" />
+                    {{ $t('settings.openrouterBalance') || 'OpenRouter 账户余额' }}
+                  </span>
+                  <a-button size="small" type="primary" ghost :loading="balanceLoading" @click="queryOpenRouterBalance">
+                    <a-icon type="sync" />
+                    {{ $t('settings.queryBalance') || '查询余额' }}
+                  </a-button>
+                </div>
+                <div v-if="openrouterBalance" class="balance-info">
+                  <a-row :gutter="16">
+                    <a-col :span="8">
                       <a-statistic
-                        :title="tOr('settings.aiApi.authCenter', 'Auth Center')"
-                        :value="aiAuthCenterStatusLabel"
+                        :title="$t('settings.balanceUsage') || '已使用'"
+                        :value="openrouterBalance.usage"
+                        prefix="$"
+                        :precision="4"
+                        :value-style="{ color: '#cf1322' }"
                       />
                     </a-col>
-                    <a-col :xs="24" :sm="12" :md="6">
+                    <a-col :span="8">
                       <a-statistic
-                        :title="tOr('settings.aiApi.runtime', 'Runtime')"
-                        :value="aiRuntimeStatusLabel"
-                        :value-style="{ color: aiRuntimeStatusColor === 'green' ? '#237804' : '#d46b08' }"
+                        :title="$t('settings.balanceRemaining') || '剩余额度'"
+                        :value="openrouterBalance.limit_remaining !== null ? openrouterBalance.limit_remaining : '∞'"
+                        :prefix="openrouterBalance.limit_remaining !== null ? '$' : ''"
+                        :precision="openrouterBalance.limit_remaining !== null ? 4 : 0"
+                        :value-style="{ color: openrouterBalance.limit_remaining !== null && openrouterBalance.limit_remaining < 1 ? '#cf1322' : '#3f8600' }"
                       />
                     </a-col>
-                    <a-col :xs="24" :sm="12" :md="6">
+                    <a-col :span="8">
                       <a-statistic
-                        :title="tOr('settings.aiApi.defaultModel', 'Default model')"
-                        :value="aiRuntimeDefaultModel"
-                      />
-                    </a-col>
-                    <a-col :xs="24" :sm="12" :md="6">
-                      <a-statistic
-                        :title="tOr('settings.aiApi.availableModels', 'Models')"
-                        :value="aiRuntimeModelList.length"
+                        :title="$t('settings.balanceLimit') || '总限额'"
+                        :value="openrouterBalance.limit !== null ? openrouterBalance.limit : '∞'"
+                        :prefix="openrouterBalance.limit !== null ? '$' : ''"
+                        :precision="openrouterBalance.limit !== null ? 2 : 0"
                       />
                     </a-col>
                   </a-row>
-                  <div v-if="aiRuntimeModelList.length" class="ai-model-list">
-                    <span>{{ tOr('settings.aiApi.availableModels', 'Models') }}</span>
-                    <a-tag
-                      v-for="model in aiRuntimeModelList.slice(0, 6)"
-                      :key="model"
-                      color="blue"
-                    >
-                      {{ model }}
-                    </a-tag>
-                    <a-tag v-if="aiRuntimeModelList.length > 6">
-                      +{{ aiRuntimeModelList.length - 6 }}
-                    </a-tag>
+                  <div v-if="openrouterBalance.is_free_tier" class="free-tier-badge">
+                    <a-tag color="blue">{{ $t('settings.freeTier') }}</a-tag>
                   </div>
                 </div>
+                <div v-else class="balance-empty">
+                  <a-icon type="info-circle" style="margin-right: 6px;" />
+                  {{ $t('settings.balanceNotQueried') || '点击"查询余额"获取账户信息' }}
+                </div>
+              </a-card>
+            </div>
 
+            <a-form v-if="activeGroupKey !== 'market_catalog'" :form="form" layout="vertical" class="settings-form" autocomplete="off">
+              <div v-if="activeGroupKey === 'ai'" class="ai-settings-panel">
                 <a-alert
-                  v-if="!isAiApiProvider"
                   class="ai-provider-alert"
-                  type="warning"
+                  type="info"
                   show-icon
-                  :message="tOr('settings.aiApi.providerMismatchTitle', 'LLM provider is not ai-api')"
-                  :description="tOr('settings.aiApi.providerMismatchDesc', 'QuantDinger should use ai-api so Auth Center can resolve per-user runtime access.')"
-                />
-
-                <a-alert
-                  v-if="aiRuntimeError"
-                  class="ai-provider-alert"
-                  type="warning"
-                  show-icon
-                  :message="tOr('settings.aiApi.runtimeErrorTitle', 'ai-api runtime check failed')"
-                  :description="aiRuntimeError"
+                  :message="aiProviderAlertTitle"
+                  :description="aiProviderAlertDesc"
                 />
 
                 <section
@@ -277,85 +375,99 @@
 
                   <a-row :gutter="24">
                     <a-col
-                      v-for="item in section.items"
-                      :key="item.key"
+                      v-for="entry in section.entries"
+                      :key="entry.key"
                       :xs="24"
                       :sm="24"
-                      :md="getAiItemColSpan(item)"
-                      :lg="getAiItemColSpan(item)"
+                      :md="entry.type === 'heading' ? 24 : (entry.item.key === 'LLM_PROVIDER' ? 24 : 12)"
+                      :lg="entry.type === 'heading' ? 24 : (entry.item.key === 'LLM_PROVIDER' ? 24 : 12)"
                     >
-                      <a-form-item>
+                      <div v-if="entry.type === 'heading'" class="settings-subsection-heading">
+                        <span>{{ entry.title }}</span>
+                        <small>{{ entry.description }}</small>
+                      </div>
+                      <a-form-item v-else>
                         <template slot="label">
                           <span class="form-label-with-tooltip">
-                            <span class="label-text">{{ getItemLabel(activeGroupKey, item) }}</span>
-                            <a-tooltip v-if="item.description" placement="top">
+                            <span class="label-text">{{ getItemLabel(activeGroupKey, entry.item) }}</span>
+                            <a-tooltip v-if="entry.item.description" placement="top">
                               <template slot="title">
-                                {{ getItemDescription(activeGroupKey, item) }}
+                                {{ getItemDescription(activeGroupKey, entry.item) }}
                               </template>
                               <a-icon type="question-circle" class="help-icon" />
                             </a-tooltip>
                             <a
-                              v-if="item.link"
-                              :href="item.link"
+                              v-if="entry.item.link"
+                              :href="entry.item.link"
                               target="_blank"
                               rel="noopener noreferrer"
                               class="api-link"
                               @click.stop
                             >
                               <a-icon type="link" />
-                              {{ getLinkText(item.link_text) }}
+                              {{ getLinkText(entry.item.link_text) }}
                             </a>
                           </span>
                         </template>
-                        <template v-if="item.type === 'text'">
+                        <template v-if="entry.item.type === 'text'">
                           <a-input
-                            v-decorator="[item.key, { initialValue: getFieldValue(activeGroupKey, item.key) }]"
-                            :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : ''"
-                            :disabled="isAiRuntimeReadOnly(item)"
+                            v-decorator="[entry.item.key, { initialValue: getFieldValue(activeGroupKey, entry.item.key) }]"
+                            :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : ''"
+                            :name="getSafeInputName(entry.item)"
+                            :autocomplete="getAutocomplete(entry.item)"
+                            data-lpignore="true"
+                            data-1p-ignore="true"
+                            data-bwignore="true"
+                            data-form-type="other"
                             allowClear
                           />
                         </template>
-                        <template v-else-if="item.type === 'password'">
+                        <template v-else-if="entry.item.type === 'password'">
                           <div class="password-field">
                             <a-input
-                              v-decorator="[item.key, { initialValue: getFieldValue(activeGroupKey, item.key) }]"
-                              :type="passwordVisible[item.key] ? 'text' : 'password'"
-                              :placeholder="$t('settings.inputApiKey')"
-                              :disabled="isAiRuntimeReadOnly(item)"
+                              v-decorator="[entry.item.key, { initialValue: getFieldValue(activeGroupKey, entry.item.key) }]"
+                              type="text"
+                              :class="{ 'secret-masked-input': !passwordVisible[entry.item.key] }"
+                              :placeholder="getSecretPlaceholder(activeGroupKey, entry.item)"
+                              :name="getSafeInputName(entry.item)"
+                              :autocomplete="getAutocomplete(entry.item)"
+                              spellcheck="false"
+                              autocapitalize="off"
+                              data-lpignore="true"
+                              data-1p-ignore="true"
+                              data-bwignore="true"
+                              data-form-type="other"
                               allowClear
                             >
                               <a-icon
                                 slot="suffix"
-                                :type="passwordVisible[item.key] ? 'eye' : 'eye-invisible'"
-                                @click="togglePasswordVisible(item.key)"
+                                :type="passwordVisible[entry.item.key] ? 'eye' : 'eye-invisible'"
+                                @click="togglePasswordVisible(entry.item.key)"
                                 style="cursor: pointer"
                               />
                             </a-input>
                           </div>
                         </template>
-                        <template v-else-if="item.type === 'number'">
+                        <template v-else-if="entry.item.type === 'number'">
                           <a-input-number
-                            v-decorator="[item.key, { initialValue: getNumberValue(activeGroupKey, item.key, item.default) }]"
-                            :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : ''"
-                            :disabled="isAiRuntimeReadOnly(item)"
+                            v-decorator="[entry.item.key, { initialValue: getNumberValue(activeGroupKey, entry.item.key, entry.item.default) }]"
+                            :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : ''"
                             style="width: 100%"
                           />
                         </template>
-                        <template v-else-if="item.type === 'boolean'">
+                        <template v-else-if="entry.item.type === 'boolean'">
                           <a-switch
-                            v-decorator="[item.key, { valuePropName: 'checked', initialValue: getBoolValue(activeGroupKey, item.key, item.default) }]"
-                            :disabled="isAiRuntimeReadOnly(item)"
+                            v-decorator="[entry.item.key, { valuePropName: 'checked', initialValue: getBoolValue(activeGroupKey, entry.item.key, entry.item.default) }]"
                           />
                         </template>
-                        <template v-else-if="item.type === 'select'">
+                        <template v-else-if="entry.item.type === 'select'">
                           <a-select
-                            v-decorator="[item.key, { initialValue: getSelectInitialValue(activeGroupKey, item) }]"
-                            :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : $t('settings.pleaseSelect')"
-                            :disabled="isAiRuntimeReadOnly(item)"
-                            @change="onSelectFieldChange(item, $event)"
+                            v-decorator="[entry.item.key, { initialValue: getFieldValue(activeGroupKey, entry.item.key) || entry.item.default }]"
+                            :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : $t('settings.pleaseSelect')"
+                            @change="onSelectFieldChange(entry.item, $event)"
                           >
                             <a-select-option
-                              v-for="opt in getSelectOptions(item)"
+                              v-for="opt in getSelectOptions(entry.item)"
                               :key="opt.value"
                               :value="opt.value"
                             >
@@ -363,8 +475,48 @@
                             </a-select-option>
                           </a-select>
                         </template>
-                        <div class="field-default" v-if="shouldShowFieldDefault(activeGroupKey, item)">
-                          {{ $t('settings.default') }}: {{ item.default }}
+                        <template v-else-if="entry.item.type === 'market_multiselect'">
+                          <a-checkbox-group
+                            v-decorator="[entry.item.key, { initialValue: getCsvListValue(activeGroupKey, entry.item.key, entry.item.default) }]"
+                            class="market-module-grid"
+                          >
+                            <div
+                              v-for="market in getMarketModuleRows(entry.item)"
+                              :key="market.key"
+                              class="market-module-row"
+                            >
+                              <div class="market-module-main">
+                                <a-checkbox :value="market.key">
+                                  <span class="market-module-label">{{ marketModuleLabel(market) }}</span>
+                                </a-checkbox>
+                                <a-tag :color="marketStatusColor(market.status)">
+                                  {{ marketStatusText(market.status) }}
+                                </a-tag>
+                              </div>
+                              <div class="market-module-desc">{{ marketModuleDescription(market) }}</div>
+                              <div class="market-module-meta">
+                                <span>{{ market.symbol_hint }}</span>
+                                <span v-if="market.live_brokers && market.live_brokers.length">
+                                  {{ marketLiveText(market) }}
+                                </span>
+                                <span v-else>{{ marketResearchOnlyText() }}</span>
+                              </div>
+                              <div v-if="market.data_sources && market.data_sources.length" class="market-data-source-list">
+                                <span
+                                  v-for="source in market.data_sources"
+                                  :key="source.key"
+                                  class="market-data-source"
+                                  :class="{ configured: source.configured, missing: !source.configured && (source.required || source.recommended) }"
+                                >
+                                  {{ marketSourceLabel(source) }}
+                                  <small>{{ sourceStatusText(source) }}</small>
+                                </span>
+                              </div>
+                            </div>
+                          </a-checkbox-group>
+                        </template>
+                        <div class="field-default" v-if="entry.item.default && entry.item.type !== 'boolean' && entry.item.type !== 'password'">
+                          {{ $t('settings.default') }}: {{ entry.item.default }}
                         </div>
                       </a-form-item>
                     </a-col>
@@ -374,79 +526,98 @@
 
               <a-row v-else :gutter="24">
                 <a-col
+                  v-for="entry in currentDisplayEntries"
+                  :key="entry.key"
                   :xs="24"
                   :sm="24"
-                  :md="12"
-                  :lg="12"
-                  v-for="item in currentGroup.items"
-                  :key="item.key"
+                  :md="entry.type === 'heading' ? 24 : 12"
+                  :lg="entry.type === 'heading' ? 24 : 12"
                 >
-                  <a-form-item>
+                  <div v-if="entry.type === 'heading'" class="settings-subsection-heading">
+                    <span>{{ entry.title }}</span>
+                    <small>{{ entry.description }}</small>
+                  </div>
+                  <a-form-item v-else>
                     <template slot="label">
                       <span class="form-label-with-tooltip">
-                        <span class="label-text">{{ getItemLabel(activeGroupKey, item) }}</span>
-                        <a-tooltip v-if="item.description" placement="top">
+                        <span class="label-text">{{ getItemLabel(activeGroupKey, entry.item) }}</span>
+                        <a-tooltip v-if="entry.item.description" placement="top">
                           <template slot="title">
-                            {{ getItemDescription(activeGroupKey, item) }}
+                            {{ getItemDescription(activeGroupKey, entry.item) }}
                           </template>
                           <a-icon type="question-circle" class="help-icon" />
                         </a-tooltip>
                         <a
-                          v-if="item.link"
-                          :href="item.link"
+                          v-if="entry.item.link"
+                          :href="entry.item.link"
                           target="_blank"
                           rel="noopener noreferrer"
                           class="api-link"
                           @click.stop
                         >
                           <a-icon type="link" />
-                          {{ getLinkText(item.link_text) }}
+                          {{ getLinkText(entry.item.link_text) }}
                         </a>
                       </span>
                     </template>
-                    <template v-if="item.type === 'text'">
+                    <template v-if="entry.item.type === 'text'">
                       <a-input
-                        v-decorator="[item.key, { initialValue: getFieldValue(activeGroupKey, item.key) }]"
-                        :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : ''"
+                        v-decorator="[entry.item.key, { initialValue: getFieldValue(activeGroupKey, entry.item.key) }]"
+                        :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : ''"
+                        :name="getSafeInputName(entry.item)"
+                        :autocomplete="getAutocomplete(entry.item)"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        data-bwignore="true"
+                        data-form-type="other"
                         allowClear
                       />
                     </template>
-                    <template v-else-if="item.type === 'password'">
+                    <template v-else-if="entry.item.type === 'password'">
                       <div class="password-field">
                         <a-input
-                          v-decorator="[item.key, { initialValue: getFieldValue(activeGroupKey, item.key) }]"
-                          :type="passwordVisible[item.key] ? 'text' : 'password'"
-                          :placeholder="$t('settings.inputApiKey')"
+                          v-decorator="[entry.item.key, { initialValue: getFieldValue(activeGroupKey, entry.item.key) }]"
+                          type="text"
+                          :class="{ 'secret-masked-input': !passwordVisible[entry.item.key] }"
+                          :placeholder="getSecretPlaceholder(activeGroupKey, entry.item)"
+                          :name="getSafeInputName(entry.item)"
+                          :autocomplete="getAutocomplete(entry.item)"
+                          spellcheck="false"
+                          autocapitalize="off"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
+                          data-bwignore="true"
+                          data-form-type="other"
                           allowClear
                         >
                           <a-icon
                             slot="suffix"
-                            :type="passwordVisible[item.key] ? 'eye' : 'eye-invisible'"
-                            @click="togglePasswordVisible(item.key)"
+                            :type="passwordVisible[entry.item.key] ? 'eye' : 'eye-invisible'"
+                            @click="togglePasswordVisible(entry.item.key)"
                             style="cursor: pointer"
                           />
                         </a-input>
                       </div>
                     </template>
-                    <template v-else-if="item.type === 'number'">
+                    <template v-else-if="entry.item.type === 'number'">
                       <a-input-number
-                        v-decorator="[item.key, { initialValue: getNumberValue(activeGroupKey, item.key, item.default) }]"
-                        :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : ''"
+                        v-decorator="[entry.item.key, { initialValue: getNumberValue(activeGroupKey, entry.item.key, entry.item.default) }]"
+                        :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : ''"
                         style="width: 100%"
                       />
                     </template>
-                    <template v-else-if="item.type === 'boolean'">
+                    <template v-else-if="entry.item.type === 'boolean'">
                       <a-switch
-                        v-decorator="[item.key, { valuePropName: 'checked', initialValue: getBoolValue(activeGroupKey, item.key, item.default) }]"
+                        v-decorator="[entry.item.key, { valuePropName: 'checked', initialValue: getBoolValue(activeGroupKey, entry.item.key, entry.item.default) }]"
                       />
                     </template>
-                    <template v-else-if="item.type === 'select'">
+                    <template v-else-if="entry.item.type === 'select'">
                       <a-select
-                        v-decorator="[item.key, { initialValue: getSelectInitialValue(activeGroupKey, item) }]"
-                        :placeholder="item.default ? `${$t('settings.default')}: ${item.default}` : $t('settings.pleaseSelect')"
+                        v-decorator="[entry.item.key, { initialValue: getFieldValue(activeGroupKey, entry.item.key) || entry.item.default }]"
+                        :placeholder="entry.item.default ? `${$t('settings.default')}: ${entry.item.default}` : $t('settings.pleaseSelect')"
                       >
                         <a-select-option
-                          v-for="opt in getSelectOptions(item)"
+                          v-for="opt in getSelectOptions(entry.item)"
                           :key="opt.value"
                           :value="opt.value"
                         >
@@ -454,8 +625,48 @@
                         </a-select-option>
                       </a-select>
                     </template>
-                    <div class="field-default" v-if="shouldShowFieldDefault(activeGroupKey, item)">
-                      {{ $t('settings.default') }}: {{ item.default }}
+                    <template v-else-if="entry.item.type === 'market_multiselect'">
+                      <a-checkbox-group
+                        v-decorator="[entry.item.key, { initialValue: getCsvListValue(activeGroupKey, entry.item.key, entry.item.default) }]"
+                        class="market-module-grid"
+                      >
+                        <div
+                          v-for="market in getMarketModuleRows(entry.item)"
+                          :key="market.key"
+                          class="market-module-row"
+                        >
+                          <div class="market-module-main">
+                            <a-checkbox :value="market.key">
+                              <span class="market-module-label">{{ marketModuleLabel(market) }}</span>
+                            </a-checkbox>
+                            <a-tag :color="marketStatusColor(market.status)">
+                              {{ marketStatusText(market.status) }}
+                            </a-tag>
+                          </div>
+                          <div class="market-module-desc">{{ marketModuleDescription(market) }}</div>
+                          <div class="market-module-meta">
+                            <span>{{ market.symbol_hint }}</span>
+                            <span v-if="market.live_brokers && market.live_brokers.length">
+                              {{ marketLiveText(market) }}
+                            </span>
+                            <span v-else>{{ marketResearchOnlyText() }}</span>
+                          </div>
+                          <div v-if="market.data_sources && market.data_sources.length" class="market-data-source-list">
+                            <span
+                              v-for="source in market.data_sources"
+                              :key="source.key"
+                              class="market-data-source"
+                              :class="{ configured: source.configured, missing: !source.configured && (source.required || source.recommended) }"
+                            >
+                              {{ marketSourceLabel(source) }}
+                              <small>{{ sourceStatusText(source) }}</small>
+                            </span>
+                          </div>
+                        </div>
+                      </a-checkbox-group>
+                    </template>
+                    <div class="field-default" v-if="entry.item.default && entry.item.type !== 'boolean' && entry.item.type !== 'password'">
+                      {{ $t('settings.default') }}: {{ entry.item.default }}
                     </div>
                   </a-form-item>
                 </a-col>
@@ -464,8 +675,7 @@
 
             <!-- Brand group footer: commercial license notice. Shown only
                  under "Brand & Identity" so it's visible right where an
-                 operator sets up their fork. Single official email channel
-                 to avoid impersonation risk via informal IM handles. -->
+                 operator sets up their fork. -->
             <div v-if="activeGroupKey === 'brand'" class="commercial-license-notice">
               <a-alert
                 type="warning"
@@ -476,8 +686,13 @@
                   <p>{{ $t('settings.commercialLicense.body') }}</p>
                   <p class="license-contact">
                     <span class="contact-label">{{ $t('settings.commercialLicense.contactLabel') }}:</span>
-                    <a href="mailto:support@quantdinger.com" class="contact-link">
-                      <a-icon type="mail" /> support@quantdinger.com
+                    <a
+                      href="https://www.quantdinger.com/#license"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="contact-link"
+                    >
+                      <a-icon type="link" /> {{ $t('settings.commercialLicense.applyLink') }}
                     </a>
                   </p>
                 </div>
@@ -488,7 +703,7 @@
       </div>
     </a-spin>
 
-    <div class="settings-footer">
+    <div v-if="activeGroupKey !== 'market_catalog'" class="settings-footer">
       <a-button @click="handleReset" :disabled="saving">
         <a-icon type="undo" />
         {{ $t('settings.reset') }}
@@ -502,7 +717,9 @@
 </template>
 
 <script>
-import { getSettingsSchema, getSettingsValues, saveSettings, getAiRuntimeStatus } from '@/api/settings'
+import { getSettingsSchema, getSettingsValues, saveSettings, getOpenRouterBalance, getMarketCatalogOverview, syncMarketCatalog } from '@/api/settings'
+import { getMarketModules } from '@/api/marketModules'
+import { getSystemUniverseOverview, syncSystemUniverses } from '@/api/universe'
 import { baseMixin } from '@/store/app-mixin'
 
 export default {
@@ -521,21 +738,36 @@ export default {
       // the right-side detail pane into "search results" mode.
       searchKeyword: '',
       passwordVisible: {},
+      marketModules: [],
       showRestartTip: false,
-      selectedLlmProvider: 'ai_api',
-      aiRuntimeLoading: false,
-      aiRuntimeLoaded: false,
-      aiRuntime: null,
-      aiRuntimeError: ''
+      balanceLoading: false,
+      openrouterBalance: null,
+      catalogLoading: false,
+      catalogSyncing: false,
+      catalogOverview: null,
+      catalogPollTimer: null,
+      universeLoading: false,
+      universeSyncing: false,
+      universeOverview: null,
+      selectedUniverseCodes: [],
+      selectedLlmProvider: '',
+      settingsInputNonce: Math.random().toString(36).slice(2, 10)
     }
   },
   computed: {
     isDarkTheme () {
       return this.navTheme === 'dark' || this.navTheme === 'realdark'
     },
-    // 按 order 排序的 schema
     sortedSchema () {
-      const entries = Object.entries(this.schema)
+      const entries = Object.entries({
+        ...this.schema,
+        market_catalog: {
+          title: this.$t('settings.group.market_catalog'),
+          icon: 'database',
+          order: 4,
+          items: []
+        }
+      })
       entries.sort((a, b) => {
         const orderA = a[1].order || 999
         const orderB = b[1].order || 999
@@ -551,6 +783,12 @@ export default {
     currentGroup () {
       return this.sortedSchema[this.activeGroupKey] || null
     },
+    currentDisplayEntries () {
+      const items = this.currentGroup && Array.isArray(this.currentGroup.items)
+        ? this.currentGroup.items
+        : []
+      return this.buildSettingEntries(items)
+    },
     // Flattened, filtered search hits. Match is case-insensitive against the
     // localized label, the localized description and the raw ENV key, so
     // operators can search by either UI text or .env name.
@@ -560,9 +798,6 @@ export default {
       const out = []
       for (const [groupKey, group] of Object.entries(this.sortedSchema)) {
         for (const item of (group.items || [])) {
-          if (groupKey === 'ai' && !this.shouldShowAiItem(item)) {
-            continue
-          }
           const label = (this.getItemLabel(groupKey, item) || '').toLowerCase()
           const desc = (this.getItemDescription(groupKey, item) || '').toLowerCase()
           const key = (item.key || '').toLowerCase()
@@ -595,74 +830,126 @@ export default {
       return (this.currentGroup && Array.isArray(this.currentGroup.items)) ? this.currentGroup.items : []
     },
     currentLlmProvider () {
-      return this.selectedLlmProvider || this.getFieldValue('ai', 'LLM_PROVIDER') || 'ai_api'
+      return this.selectedLlmProvider || this.getFieldValue('ai', 'LLM_PROVIDER') || 'openrouter'
     },
     currentLlmProviderLabel () {
       const providerItem = this.aiItems.find(item => item.key === 'LLM_PROVIDER')
       const option = this.getSelectOptions(providerItem).find(opt => opt.value === this.currentLlmProvider)
       return option ? option.label : this.currentLlmProvider
     },
-    isAiApiProvider () {
-      return this.currentLlmProvider === 'ai_api'
+    catalogLatest () {
+      return this.catalogOverview && this.catalogOverview.latest_sync
     },
-    aiRuntimeModelList () {
-      const models = this.aiRuntime && Array.isArray(this.aiRuntime.models) ? this.aiRuntime.models : []
-      return models.map(model => this.normalizeModelName(model)).filter(Boolean)
+    catalogRunning () {
+      return Boolean(this.catalogLatest && this.catalogLatest.status === 'running')
     },
-    aiRuntimeDefaultModel () {
-      const runtimeDefault = this.aiRuntime && this.aiRuntime.defaultModel ? this.normalizeModelName(this.aiRuntime.defaultModel) : ''
-      return runtimeDefault || this.getFieldValue('ai', 'AI_API_MODEL') || '-'
+    catalogMarkets () {
+      return (this.catalogOverview && this.catalogOverview.markets) || []
     },
-    aiRuntimeStatusLabel () {
-      if (this.aiRuntimeLoading) {
-        return this.tOr('settings.aiApi.runtimeChecking', 'Checking')
+    systemUniverseRows () {
+      return (this.universeOverview && this.universeOverview.universes) || []
+    },
+    syncableUniverseCodes () {
+      return (this.universeOverview && this.universeOverview.syncable_codes) || []
+    },
+    catalogStatusType () {
+      const status = this.catalogLatest && this.catalogLatest.status
+      if (status === 'success') return 'success'
+      if (status === 'running') return 'info'
+      if (status === 'partial') return 'warning'
+      return 'error'
+    },
+    catalogStatusLabel () {
+      const status = (this.catalogLatest && this.catalogLatest.status) || 'never'
+      return this.$t(`settings.marketCatalog.status.${status}`)
+    },
+    catalogStatusDescription () {
+      if (!this.catalogLatest) return ''
+      const result = this.catalogLatest.result || {}
+      if (this.catalogLatest.status === 'running') return this.$t('settings.marketCatalog.runningDescription')
+      return this.formatMessage('settings.marketCatalog.resultDescription', '', {
+        success: String(result.contexts_succeeded || 0),
+        total: String(result.contexts_total || 0),
+        rows: Number(result.upserted || 0).toLocaleString(),
+        time: this.formatCatalogTime(this.catalogLatest.finished_at)
+      })
+    },
+    catalogVenueRows () {
+      const labels = { binance: 'Binance', bitget: 'Bitget', bybit: 'Bybit', okx: 'OKX', gate: 'Gate.io', htx: 'HTX' }
+      const coverage = {}
+      for (const row of ((this.catalogOverview && this.catalogOverview.venues) || [])) {
+        const key = String(row.exchange || '').toLowerCase()
+        if (!coverage[key]) coverage[key] = { spot: 0, swap: 0 }
+        coverage[key][row.market_type] = Number(row.active || 0)
       }
-      if (this.aiRuntime && this.aiRuntime.ok !== false && !this.aiRuntimeError) {
-        return this.tOr('settings.aiApi.runtimeReady', 'Ready')
-      }
-      if (this.aiRuntimeLoaded || this.aiRuntimeError) {
-        return this.tOr('settings.aiApi.runtimeUnavailable', 'Unavailable')
-      }
-      return this.tOr('settings.aiApi.runtimeNotLoaded', 'Not checked')
+      const contexts = ((this.catalogLatest && this.catalogLatest.result && this.catalogLatest.result.contexts) || [])
+      return Object.keys(labels).map(exchange => {
+        const attempts = contexts.filter(item => item.exchange === exchange)
+        const successCount = attempts.filter(item => item.ok).length
+        let status = 'never'
+        if (this.catalogRunning) status = 'running'
+        else if (attempts.length && successCount === attempts.length) status = 'success'
+        else if (successCount > 0) status = 'partial'
+        else if (attempts.length) status = 'failed'
+        const colors = { success: 'green', partial: 'orange', failed: 'red', running: 'blue', never: 'default' }
+        return {
+          exchange,
+          label: labels[exchange],
+          spot: Number((coverage[exchange] && coverage[exchange].spot) || 0).toLocaleString(),
+          swap: Number((coverage[exchange] && coverage[exchange].swap) || 0).toLocaleString(),
+          statusColor: colors[status],
+          statusLabel: this.$t(`settings.marketCatalog.status.${status}`)
+        }
+      })
     },
-    aiRuntimeStatusColor () {
-      if (this.aiRuntime && this.aiRuntime.ok !== false && !this.aiRuntimeError) return 'green'
-      if (this.aiRuntimeLoaded || this.aiRuntimeError) return 'orange'
-      return 'blue'
+    catalogFailures () {
+      const contexts = ((this.catalogLatest && this.catalogLatest.result && this.catalogLatest.result.contexts) || [])
+      return contexts.filter(item => !item.ok)
     },
-    aiAuthCenterStatusLabel () {
-      return this.tOr('settings.aiApi.authCenterRequired', 'Required')
+    aiProviderAlertTitle () {
+      return this.tOr('settings.llm.currentProviderTitle', 'Current provider: {provider}')
+        .replace('{provider}', this.currentLlmProviderLabel)
+    },
+    aiProviderAlertDesc () {
+      return this.tOr(
+        'settings.llm.currentProviderDesc',
+        'Switching providers keeps the other provider settings saved; switch back anytime to edit them.'
+      )
     },
     aiSections () {
-      const runtimeKeys = ['LLM_PROVIDER', 'NEW_API_BASE_URL', 'AI_API_MODEL', 'AI_API_TIMEOUT']
-      const runtimeItems = this.aiItems.filter(item => runtimeKeys.includes(item.key))
+      const providerSelection = this.aiItems.filter(item => item.key === 'LLM_PROVIDER')
+      const providerItems = this.aiItems.filter(item => item.group === this.currentLlmProvider)
       const commonItems = this.aiItems.filter(item => {
-        if (runtimeKeys.includes(item.key) || item.group || this.isSearchSetting(item)) return false
+        if (item.key === 'LLM_PROVIDER' || item.group || this.isSearchSetting(item)) return false
         return true
       })
-      const searchItems = this.aiItems.filter(item => this.isSearchSetting(item))
       return [
         {
-          key: 'runtime',
-          title: this.tOr('settings.aiApi.runtimeSection', 'ai-api runtime'),
-          description: this.tOr('settings.aiApi.runtimeSectionDesc', 'Server-side ai-api endpoint and optional model override.'),
+          key: 'provider',
+          title: this.tOr('settings.llm.providerSection', 'Model provider'),
+          description: this.tOr('settings.llm.providerSectionDesc', 'Choose the LLM provider used by analysis, code generation, and strategy review.'),
+          items: providerSelection
+        },
+        {
+          key: 'activeProvider',
+          title: this.tOr('settings.llm.activeProviderSection', 'Provider credentials'),
+          description: this.tOr('settings.llm.activeProviderSectionDesc', 'Fill only the key, model, and endpoint for the selected provider.'),
           badge: this.currentLlmProviderLabel,
           badgeColor: 'geekblue',
-          items: runtimeItems
+          items: providerItems
         },
         {
           key: 'common',
-          title: this.tOr('settings.aiApi.behaviorSection', 'AI behavior'),
-          description: this.tOr('settings.aiApi.behaviorSectionDesc', 'Shared model behavior for analysis, code generation, and review.'),
+          title: this.tOr('settings.llm.commonSection', 'Common AI parameters'),
+          description: this.tOr('settings.llm.commonSectionDesc', 'Shared behavior used across providers.'),
           items: commonItems
-        },
-        {
-          key: 'search',
-          title: this.tOr('settings.aiApi.searchSection', 'News and web search'),
-          description: this.tOr('settings.aiApi.searchSectionDesc', 'Optional search services used to enrich AI analysis.'),
-          items: searchItems
         }
-      ].filter(section => section.items.length > 0)
+      ]
+        .filter(section => section.items.length > 0)
+        .map(section => ({
+          ...section,
+          entries: this.buildSettingEntries(section.items)
+        }))
     }
   },
   beforeCreate () {
@@ -670,17 +957,140 @@ export default {
   },
   mounted () {
     this.loadSettings()
+    this.refreshCatalogOverview()
+    this.refreshUniverseOverview()
+  },
+  beforeDestroy () {
+    this.stopCatalogPolling()
+  },
+  watch: {
+    '$route.query.section' () {
+      this.applyRouteSection()
+    },
+    '$route.query.group' () {
+      this.applyRouteSection()
+    }
   },
   methods: {
+    universeAdminLabel (item) {
+      const key = item && item.name_i18n_key
+      const translated = key ? this.$t(key) : ''
+      return translated && translated !== key ? translated : (item.name || item.code)
+    },
+    universeSnapshotDate (item) {
+      return (item.metadata && item.metadata.snapshot_as_of) || (item.updated_at ? String(item.updated_at).slice(0, 10) : '-')
+    },
+    async refreshUniverseOverview () {
+      this.universeLoading = !this.universeOverview
+      try {
+        const res = await getSystemUniverseOverview()
+        if (res.code === 1) {
+          this.universeOverview = res.data
+          if (!this.selectedUniverseCodes.length) this.selectedUniverseCodes = [...(res.data.syncable_codes || [])]
+        }
+      } finally {
+        this.universeLoading = false
+      }
+    },
+    async handleUniverseSync () {
+      if (!this.selectedUniverseCodes.length) {
+        this.$message.warning(this.$t('settings.universeSync.selectionRequired'))
+        return
+      }
+      this.universeSyncing = true
+      try {
+        const res = await syncSystemUniverses({ codes: this.selectedUniverseCodes })
+        if (res.code === 1) {
+          this.$message.success(this.$t('settings.universeSync.started'))
+          await this.refreshUniverseOverview()
+        }
+      } catch (error) {
+        const envelope = error && error.response && error.response.data
+        const details = envelope && envelope.data
+        const failures = details && Array.isArray(details.errors) ? details.errors : []
+        if (failures.length) {
+          const codes = failures.map(item => {
+            const row = this.systemUniverseRows.find(universe => universe.code === item.code)
+            return row ? this.universeAdminLabel(row) : item.code
+          }).join(', ')
+          const partial = Array.isArray(details.results) && details.results.length > 0
+          const key = partial
+            ? 'settings.universeSync.partialWithCodes'
+            : 'settings.universeSync.failedWithCodes'
+          this.$message[partial ? 'warning' : 'error'](this.$t(key, { codes }))
+          if (partial) await this.refreshUniverseOverview()
+        } else {
+          this.$message.error((error && error.backendMessage) || this.$t('settings.universeSync.failed'))
+        }
+      } finally {
+        this.universeSyncing = false
+      }
+    },
+    catalogMetric (key) {
+      const crypto = (this.catalogOverview && this.catalogOverview.crypto) || {}
+      return Number(crypto[key] || 0)
+    },
+    formatCatalogTime (value) {
+      if (!value) return '-'
+      const date = new Date(value)
+      return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString()
+    },
+    cleanCatalogError (value) {
+      const text = String(value || '').replace(/\s+/g, ' ').trim()
+      return text.length > 180 ? `${text.slice(0, 180)}…` : text
+    },
+    async refreshCatalogOverview () {
+      this.catalogLoading = !this.catalogOverview
+      try {
+        const res = await getMarketCatalogOverview()
+        if (res.code === 1) {
+          this.catalogOverview = res.data
+          if (this.catalogRunning) this.startCatalogPolling()
+          else this.stopCatalogPolling()
+        }
+      } finally {
+        this.catalogLoading = false
+      }
+    },
+    async handleCatalogSync () {
+      if (this.catalogRunning || this.catalogSyncing) return
+      this.catalogSyncing = true
+      try {
+        const res = await syncMarketCatalog()
+        if (res.code === 1) {
+          this.$message.success(this.$t('settings.marketCatalog.started'))
+          await this.refreshCatalogOverview()
+          this.startCatalogPolling()
+        } else {
+          this.$message.warning(this.$t('settings.marketCatalog.alreadyRunning'))
+        }
+      } catch (error) {
+        const status = error && error.response && error.response.status
+        if (status === 409) {
+          this.$message.warning(this.$t('settings.marketCatalog.alreadyRunning'))
+          this.startCatalogPolling()
+        } else {
+          this.$message.error(this.$t('settings.marketCatalog.startFailed'))
+        }
+      } finally {
+        this.catalogSyncing = false
+      }
+    },
+    startCatalogPolling () {
+      if (this.catalogPollTimer) return
+      this.catalogPollTimer = window.setInterval(() => this.refreshCatalogOverview(), 2500)
+    },
+    stopCatalogPolling () {
+      if (!this.catalogPollTimer) return
+      window.clearInterval(this.catalogPollTimer)
+      this.catalogPollTimer = null
+    },
     // Left-nav click: switch the currently displayed group.  Clearing the
     // search keyword on group change matches user intent ("I navigated, I'm
     // not in search-mode anymore").
     onMenuClick ({ key }) {
       this.activeGroupKey = key
       this.searchKeyword = ''
-      if (key === 'ai' && !this.aiRuntimeLoaded) {
-        this.loadAiRuntimeStatus().catch(() => {})
-      }
     },
     tOr (key, fallback) {
       const text = this.$t(key)
@@ -692,51 +1102,118 @@ export default {
         key === 'TAVILY_API_KEYS' ||
         key === 'SERPAPI_KEYS'
     },
-    shouldShowAiItem (item) {
-      if (!item || !item.key) return false
-      const runtimeKeys = ['LLM_PROVIDER', 'NEW_API_BASE_URL', 'AI_API_MODEL', 'AI_API_TIMEOUT']
-      if (runtimeKeys.includes(item.key)) return true
-      if (this.isSearchSetting(item)) return true
-      return !item.group
+    isAutofillSensitiveSetting (item) {
+      const key = String(item && item.key ? item.key : '').toUpperCase()
+      return item && (item.type === 'password' || /(^|_)(KEY|SECRET|TOKEN|PASSWORD|CLIENT_ID|SITE_KEY)(_|$)/.test(key))
     },
-    isAiRuntimeReadOnly (item) {
-      return !!item && ['LLM_PROVIDER', 'NEW_API_BASE_URL'].includes(item.key)
-    },
-    isReadOnlySetting (groupKey, item) {
-      return groupKey === 'ai' && this.isAiRuntimeReadOnly(item)
-    },
-    getAiItemColSpan (item) {
-      return item && ['LLM_PROVIDER', 'NEW_API_BASE_URL'].includes(item.key) ? 24 : 12
-    },
-    getSelectInitialValue (groupKey, item) {
-      if (groupKey === 'ai' && item && item.key === 'LLM_PROVIDER') {
-        return this.getFieldValue('ai', 'LLM_PROVIDER') || 'ai_api'
+    hashSettingKey (key) {
+      let hash = 0
+      const text = String(key || '')
+      for (let i = 0; i < text.length; i += 1) {
+        hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0
       }
-      return item ? (this.getFieldValue(groupKey, item.key) || item.default) : ''
+      return Math.abs(hash).toString(36)
     },
-    shouldShowFieldDefault (groupKey, item) {
-      if (!item || !item.default || item.type === 'boolean' || item.type === 'password') {
-        return false
-      }
-      return !(groupKey === 'ai' && item.key === 'LLM_PROVIDER')
+    getSafeInputName (item) {
+      return `qd-config-${this.settingsInputNonce}-${this.hashSettingKey(item && item.key)}`
     },
-    normalizeModelName (model) {
-      if (model === null || model === undefined) return ''
-      if (typeof model === 'string') return model
-      if (typeof model === 'object') {
-        return String(model.id || model.name || model.model || model.value || '').trim()
+    getAutocomplete (item) {
+      return this.isAutofillSensitiveSetting(item) ? 'new-password' : 'off'
+    },
+    isSuspiciousAutofillValue (item, value) {
+      if (!this.isAutofillSensitiveSetting(item)) return false
+      const normalized = String(value || '').trim().toLowerCase()
+      if (!normalized) return false
+      return [
+        'admin',
+        'administrator',
+        'quantdinger',
+        'root',
+        'user',
+        'test',
+        'demo',
+        'password',
+        '123456',
+        'changeme',
+        'change-me',
+        'placeholder',
+        'dummy'
+      ].includes(normalized)
+    },
+    formatMessage (key, fallback, params = {}) {
+      let text = this.tOr(key, fallback)
+      Object.keys(params).forEach((name) => {
+        text = text.replace(new RegExp(`\\{${name}\\}`, 'g'), params[name])
+      })
+      return text
+    },
+    findSuspiciousAutofillFields (formValues) {
+      const hits = []
+      for (const [groupKey, group] of Object.entries(this.schema)) {
+        for (const item of (group.items || [])) {
+          if (!(item.key in formValues)) continue
+          if (this.isSuspiciousAutofillValue(item, formValues[item.key])) {
+            hits.push(this.getItemLabel(groupKey, item) || item.key)
+          }
+        }
       }
-      return String(model)
+      return hits
+    },
+    buildSettingEntries (items) {
+      const basicItems = (items || []).filter(item => !item.is_advanced)
+      const advancedItems = (items || []).filter(item => item.is_advanced)
+      const entries = basicItems.map(item => ({
+        type: 'field',
+        key: `field-${item.key}`,
+        item
+      }))
+
+      if (advancedItems.length > 0) {
+        entries.push({
+          type: 'heading',
+          key: 'advanced-heading',
+          title: this.tOr('settings.advanced.title', 'More settings'),
+          description: this.tOr(
+            'settings.advanced.description',
+            'Optional integrations, endpoints, and tuning controls remain available here.'
+          )
+        })
+        entries.push(...advancedItems.map(item => ({
+          type: 'field',
+          key: `advanced-${item.key}`,
+          item
+        })))
+      }
+
+      return entries
     },
     onSelectFieldChange (item, value) {
       if (item && item.key === 'LLM_PROVIDER') {
-        this.selectedLlmProvider = value || 'ai_api'
-        if (this.selectedLlmProvider === 'ai_api' && !this.aiRuntimeLoaded) {
-          this.loadAiRuntimeStatus().catch(() => {})
-        }
+        this.selectedLlmProvider = value || 'openrouter'
       }
     },
-    // 兼容后端 schema options 两种格式：
+    normalizeRouteSection (value) {
+      const key = String(value || '').toLowerCase()
+      const map = {
+        llm: 'ai',
+        ai_llm: 'ai',
+        ai: 'ai',
+        data: 'data_source',
+        datasource: 'data_source',
+        data_source: 'data_source',
+        broker: 'trading',
+        broker_accounts: 'trading'
+      }
+      return map[key] || key
+    },
+    applyRouteSection () {
+      const keys = Object.keys(this.sortedSchema || {})
+      const target = this.normalizeRouteSection(this.$route.query.section || this.$route.query.group)
+      if (target && keys.includes(target)) {
+        this.activeGroupKey = target
+        this.searchKeyword = ''
+      }
+    },
     // - string[]: ['openrouter','openai', ...]
     // - {value,label}[]: [{value:'openrouter',label:'OpenRouter'}, ...]
     getSelectOptions (item) {
@@ -763,9 +1240,10 @@ export default {
     async loadSettings () {
       this.loading = true
       try {
-        const [schemaRes, valuesRes] = await Promise.all([
+        const [schemaRes, valuesRes, marketModulesRes] = await Promise.all([
           getSettingsSchema(),
-          getSettingsValues()
+          getSettingsValues(),
+          getMarketModules().catch(() => null)
         ])
 
         if (schemaRes.code === 1) {
@@ -774,18 +1252,22 @@ export default {
 
         if (valuesRes.code === 1) {
           this.values = valuesRes.data
-          this.selectedLlmProvider = (this.values.ai && this.values.ai.LLM_PROVIDER) || 'ai_api'
+          this.selectedLlmProvider = (this.values.ai && this.values.ai.LLM_PROVIDER) || 'openrouter'
+        }
+
+        if (marketModulesRes && marketModulesRes.code === 1 && marketModulesRes.data) {
+          this.marketModules = marketModulesRes.data.markets || []
         }
 
         // After a fresh load: if no group has been picked yet (first mount)
         // or the previously active key disappeared, fall back to the first
         // group in display order.  This avoids a blank right pane.
         const keys = Object.keys(this.sortedSchema)
-        if (keys.length && (!this.activeGroupKey || !keys.includes(this.activeGroupKey))) {
+        const routeGroup = this.normalizeRouteSection(this.$route.query.section || this.$route.query.group)
+        if (routeGroup && keys.includes(routeGroup)) {
+          this.activeGroupKey = routeGroup
+        } else if (keys.length && (!this.activeGroupKey || !keys.includes(this.activeGroupKey))) {
           this.activeGroupKey = keys[0]
-        }
-        if (this.activeGroupKey === 'ai') {
-          this.loadAiRuntimeStatus().catch(() => {})
         }
       } catch (error) {
         this.$message.error(this.$t('settings.loadFailed'))
@@ -794,25 +1276,20 @@ export default {
       }
     },
 
-    async loadAiRuntimeStatus () {
-      this.aiRuntimeLoading = true
-      this.aiRuntimeError = ''
+    async queryOpenRouterBalance () {
+      this.balanceLoading = true
       try {
-        const res = await getAiRuntimeStatus()
+        const res = await getOpenRouterBalance()
         if (res.code === 1 && res.data) {
-          this.aiRuntime = res.data
-          this.aiRuntimeError = ''
+          this.openrouterBalance = res.data
+          this.$message.success(this.$t('settings.balanceQuerySuccess') || '余额查询成功')
         } else {
-          this.aiRuntime = res.data || null
-          this.aiRuntimeError = res.msg || this.tOr('settings.aiApi.runtimeError', 'Runtime status unavailable')
+          this.$message.error(res.msg || this.$t('settings.balanceQueryFailed') || '余额查询失败')
         }
       } catch (error) {
-        this.aiRuntime = null
-        this.aiRuntimeError = (error && (error.backendMessage || error.message)) ||
-          this.tOr('settings.aiApi.runtimeError', 'Runtime status unavailable')
+        this.$message.error(this.$t('settings.balanceQueryFailed') || '余额查询失败')
       } finally {
-        this.aiRuntimeLoaded = true
-        this.aiRuntimeLoading = false
+        this.balanceLoading = false
       }
     },
 
@@ -829,11 +1306,13 @@ export default {
         app: 'appstore',
         ai: 'robot',
         trading: 'stock',
+        market_modules: 'appstore',
         data_source: 'database',
         search: 'search',
         agent: 'experiment',
         security: 'safety',
-        billing: 'dollar'
+        billing: 'dollar',
+        market_catalog: 'database'
       }
       return icons[groupKey] || 'setting'
     },
@@ -851,19 +1330,16 @@ export default {
     },
 
     getItemDescription (groupKey, item) {
-      // 先尝试从多语言获取描述
       const key = `settings.desc.${item.key}`
       const translated = this.$t(key)
       if (translated !== key) {
         return translated
       }
-      // 回退到后端返回的描述
       return item.description || ''
     },
 
     getLinkText (linkText) {
       if (!linkText) return this.$t('settings.getApi')
-      // 如果是翻译键（以 settings.link. 开头），则翻译
       if (linkText.startsWith('settings.link.')) {
         const translated = this.$t(linkText)
         return translated !== linkText ? translated : linkText
@@ -874,6 +1350,111 @@ export default {
     getFieldValue (groupKey, key) {
       const groupValues = this.values[groupKey] || {}
       return groupValues[key] || ''
+    },
+
+    isSecretConfigured (groupKey, key) {
+      const groupValues = this.values[groupKey] || {}
+      return !!groupValues[`${key}_configured`]
+    },
+
+    getSecretPlaceholder (groupKey, item) {
+      if (item && this.isSecretConfigured(groupKey, item.key)) {
+        return this.$t('settings.secretConfiguredPlaceholder')
+      }
+      return this.$t('settings.inputApiKey')
+    },
+
+    getCsvListValue (groupKey, key, defaultVal) {
+      const raw = this.getFieldValue(groupKey, key) || defaultVal || ''
+      if (Array.isArray(raw)) return raw
+      return String(raw)
+        .split(',')
+        .map(item => item.trim())
+        .filter(Boolean)
+    },
+
+    getMarketModuleRows (item) {
+      const byKey = {}
+      for (const market of this.marketModules || []) {
+        if (market && market.key) byKey[market.key] = market
+      }
+      const options = this.getSelectOptions(item)
+      return options.map(opt => {
+        const module = byKey[opt.value]
+        if (module) {
+          return {
+            ...module,
+            label: module.label || opt.label
+          }
+        }
+        return {
+          key: opt.value,
+          label: opt.label,
+          description: '',
+          symbol_hint: opt.value,
+          status: 'partial',
+          data_sources: [],
+          live_brokers: [],
+          features: []
+        }
+      })
+    },
+
+    marketStatusColor (status) {
+      const map = {
+        ready: 'green',
+        partial: 'orange',
+        blocked: 'red',
+        disabled: 'default'
+      }
+      return map[status] || 'blue'
+    },
+
+    marketStatusText (status) {
+      const map = {
+        ready: this.tOr('settings.market.status.ready', 'Ready'),
+        partial: this.tOr('settings.market.status.partial', 'Needs setup'),
+        blocked: this.tOr('settings.market.status.blocked', 'Blocked'),
+        disabled: this.tOr('settings.market.status.disabled', 'Disabled')
+      }
+      return map[status] || status || 'Unknown'
+    },
+
+    marketModuleLabel (market) {
+      if (!market) return ''
+      const key = market.key || market.value
+      const i18nKey = `dashboard.analysis.market.${key}`
+      const translated = this.$t(i18nKey)
+      return translated !== i18nKey ? translated : (market.label || key || '')
+    },
+
+    marketModuleDescription (market) {
+      if (!market) return ''
+      const key = market.key || market.value
+      return this.tOr(`settings.market.desc.${key}`, market.description || '')
+    },
+
+    marketLiveText (market) {
+      const brokers = Array.isArray(market && market.live_brokers) ? market.live_brokers.join(', ') : ''
+      return `${this.tOr('settings.market.livePrefix', 'Live')}: ${brokers}`
+    },
+
+    marketResearchOnlyText () {
+      return this.tOr('settings.market.researchOnly', 'Research / paper only')
+    },
+
+    marketSourceLabel (source) {
+      if (!source) return ''
+      const key = source.key || source.value
+      return this.tOr(`settings.market.sourceLabel.${key}`, source.label || key || '')
+    },
+
+    sourceStatusText (source) {
+      if (source.built_in) return this.tOr('settings.market.source.builtin', 'built-in')
+      if (source.configured) return this.tOr('settings.market.source.configured', 'configured')
+      if (source.required) return this.tOr('settings.market.source.required', 'required')
+      if (source.recommended) return this.tOr('settings.market.source.recommended', 'recommended')
+      return this.tOr('settings.market.source.optional', 'optional')
     },
 
     togglePasswordVisible (key) {
@@ -916,9 +1497,18 @@ export default {
           return
         }
 
+        const suspiciousFields = this.findSuspiciousAutofillFields(formValues)
+        if (suspiciousFields.length) {
+          this.$message.warning(this.formatMessage(
+            'settings.sensitiveAutofillBlocked',
+            'Some sensitive settings look like browser autofill values: {fields}. Clear them or enter the real keys before saving.',
+            { fields: suspiciousFields.join(', ') }
+          ))
+          return
+        }
+
         this.saving = true
         try {
-          // 按组整理数据
           const data = {}
           for (const groupKey of Object.keys(this.schema)) {
             data[groupKey] = {}
@@ -926,9 +1516,13 @@ export default {
             for (const item of group.items) {
               if (item.key in formValues) {
                 let value = formValues[item.key]
-                // 布尔值转字符串
+                if (item.type === 'password' && !value && this.isSecretConfigured(groupKey, item.key)) {
+                  continue
+                }
                 if (item.type === 'boolean') {
                   value = value ? 'True' : 'False'
+                } else if (item.type === 'market_multiselect') {
+                  value = Array.isArray(value) ? value.join(',') : String(value || '')
                 }
                 data[groupKey][item.key] = value
               }
@@ -967,7 +1561,8 @@ export default {
 @card-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
 
 .settings-page {
-  padding: 24px;
+  padding: 16px !important;
+  padding-bottom: 104px;
   min-height: calc(100vh - 120px);
   background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
 
@@ -990,7 +1585,7 @@ export default {
 
       .anticon {
         font-size: 28px;
-        color: @primary-color;
+        color: var(--primary-color, #1890ff);
       }
     }
 
@@ -1004,7 +1599,7 @@ export default {
   .settings-layout {
     display: flex;
     gap: 20px;
-    margin-bottom: 80px;
+    margin-bottom: 24px;
     align-items: flex-start;
   }
 
@@ -1019,7 +1614,7 @@ export default {
     border-radius: @border-radius;
     box-shadow: @card-shadow;
     padding: 16px 0;
-    max-height: calc(100vh - 200px);
+    max-height: calc(100vh - 280px);
     // Allow vertical scroll for long lists, but never let the side rail
     // grow a horizontal scrollbar — overflow is handled by ellipsis on
     // the menu-item label instead.
@@ -1029,7 +1624,7 @@ export default {
     .settings-search {
       padding: 0 16px 12px;
 
-      /deep/ .ant-input-affix-wrapper {
+      ::v-deep .ant-input-affix-wrapper {
         border-radius: 8px;
       }
     }
@@ -1038,7 +1633,7 @@ export default {
       border: none;
       background: transparent;
 
-      /deep/ .ant-menu-item {
+      ::v-deep .ant-menu-item {
         margin: 4px 8px;
         border-radius: 8px;
         height: 40px;
@@ -1068,16 +1663,16 @@ export default {
         }
 
         &:hover {
-          background: rgba(24, 144, 255, 0.06);
-          color: @primary-color;
-          .anticon { color: @primary-color; }
+          background: color-mix(in srgb, var(--primary-color, #1890ff) 6%, transparent);
+          color: var(--primary-color, #1890ff);
+          .anticon { color: var(--primary-color, #1890ff); }
         }
 
         &.ant-menu-item-selected {
-          background: linear-gradient(135deg, rgba(24, 144, 255, 0.10), rgba(19, 194, 194, 0.08));
-          color: @primary-color;
+          background: linear-gradient(135deg, color-mix(in srgb, var(--primary-color, #1890ff) 10%, transparent), rgba(19, 194, 194, 0.08));
+          color: var(--primary-color, #1890ff);
           font-weight: 600;
-          .anticon { color: @primary-color; }
+          .anticon { color: var(--primary-color, #1890ff); }
 
           &::after { display: none; }
         }
@@ -1107,7 +1702,7 @@ export default {
 
       .detail-icon {
         font-size: 20px;
-        color: @primary-color;
+        color: var(--primary-color, #1890ff);
       }
 
       .detail-title {
@@ -1124,8 +1719,8 @@ export default {
       gap: 4px;
       margin-bottom: 4px;
       padding: 2px 8px;
-      background: rgba(24, 144, 255, 0.08);
-      color: @primary-color;
+      background: color-mix(in srgb, var(--primary-color, #1890ff) 8%, transparent);
+      color: var(--primary-color, #1890ff);
       border-radius: 4px;
       font-size: 11px;
       font-weight: 500;
@@ -1134,9 +1729,29 @@ export default {
         font-size: 11px;
       }
     }
+
+    .settings-subsection-heading {
+      margin: 6px 0 16px;
+      padding-top: 18px;
+      border-top: 1px solid #f1f5f9;
+
+      span {
+        display: block;
+        color: #1e3a5f;
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      small {
+        display: block;
+        margin-top: 4px;
+        color: #64748b;
+        font-size: 12px;
+        line-height: 1.6;
+      }
+    }
   }
 
-  // 商业授权提示（Brand 分组底部）
   .commercial-license-notice {
     margin-top: 24px;
 
@@ -1170,89 +1785,64 @@ export default {
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      color: #1890ff;
+      color: var(--primary-color, #1890ff);
       text-decoration: none;
 
       &:hover {
-        color: #096dd9;
+        color: var(--primary-color-active, #096dd9);
         text-decoration: underline;
       }
     }
   }
 
-  .ai-settings-panel {
-    .ai-runtime-panel {
-      margin-bottom: 20px;
-      padding: 18px;
-      border: 1px solid #d9ecff;
-      border-radius: 10px;
-      background: linear-gradient(135deg, #f6fbff 0%, #f7fffe 100%);
+  .openrouter-balance-card {
+    margin-bottom: 20px;
+
+    .ant-card {
+      background: linear-gradient(135deg, #e6f7ff 0%, #f0f5ff 100%);
+      border: 1px solid #91d5ff;
+      border-radius: 8px;
     }
 
-    .ai-runtime-header {
+    .balance-header {
       display: flex;
       justify-content: space-between;
-      align-items: flex-start;
-      gap: 16px;
-      margin-bottom: 16px;
-
-      h4 {
-        margin: 0 0 4px;
-        color: #1e3a5f;
-        font-size: 16px;
-        font-weight: 700;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      p {
-        margin: 0;
-        color: #64748b;
-        font-size: 12px;
-        line-height: 1.6;
-      }
-    }
-
-    .ai-runtime-actions {
-      display: flex;
       align-items: center;
-      gap: 8px;
-      flex: 0 0 auto;
+      margin-bottom: 12px;
+
+      .balance-title {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--primary-color, #1890ff);
+      }
     }
 
-    .ai-runtime-metrics {
-      /deep/ .ant-statistic-title {
-        color: #64748b;
+    .balance-info {
+      padding: 8px 0;
+
+      ::v-deep .ant-statistic-title {
         font-size: 12px;
+        color: #666;
       }
 
-      /deep/ .ant-statistic-content {
-        max-width: 100%;
-        color: #1e3a5f;
+      ::v-deep .ant-statistic-content {
         font-size: 18px;
-        overflow-wrap: anywhere;
-        word-break: break-word;
+      }
+
+      .free-tier-badge {
+        margin-top: 12px;
+        text-align: right;
       }
     }
 
-    .ai-model-list {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 14px;
-      color: #64748b;
-      font-size: 12px;
-
-      .ant-tag {
-        max-width: 240px;
-        margin-right: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
+    .balance-empty {
+      color: #8c8c8c;
+      font-size: 13px;
+      padding: 8px 0;
     }
+  }
 
+  .ai-settings-panel {
     .ai-provider-alert {
       margin-bottom: 20px;
       border-radius: 8px;
@@ -1296,7 +1886,7 @@ export default {
   }
 
   .settings-form {
-    /deep/ .ant-form-item-label {
+    ::v-deep .ant-form-item-label {
       padding-bottom: 4px;
 
       label {
@@ -1322,27 +1912,27 @@ export default {
           transition: color 0.2s;
 
           &:hover {
-            color: @primary-color;
+            color: var(--primary-color, #1890ff);
           }
         }
 
         .api-link {
           font-size: 12px;
           font-weight: 400;
-          color: @primary-color;
+          color: var(--primary-color, #1890ff);
           text-decoration: none;
           display: inline-flex;
           align-items: center;
           gap: 4px;
           padding: 2px 8px;
-          background: rgba(24, 144, 255, 0.08);
+          background: color-mix(in srgb, var(--primary-color, #1890ff) 8%, transparent);
           border-radius: 4px;
           transition: all 0.2s;
           margin-left: 4px;
 
           &:hover {
-            background: rgba(24, 144, 255, 0.15);
-            color: darken(@primary-color, 10%);
+            background: color-mix(in srgb, var(--primary-color, #1890ff) 15%, transparent);
+            color: var(--primary-color-active, #096dd9);
           }
 
           .anticon {
@@ -1352,17 +1942,23 @@ export default {
       }
     }
 
-    /deep/ .ant-input,
-    /deep/ .ant-input-number,
-    /deep/ .ant-select-selection {
+    ::v-deep .ant-input,
+    ::v-deep .ant-input-number,
+    ::v-deep .ant-select-selection {
       border-radius: 8px;
     }
 
-    /deep/ .ant-input-number {
+    ::v-deep .ant-input-number {
       width: 100%;
     }
 
     .password-field {
+      ::v-deep .secret-masked-input {
+        -webkit-text-security: disc;
+        text-security: disc;
+        font-family: text-security-disc, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+
       .field-hint {
         margin-top: 4px;
         font-size: 12px;
@@ -1378,12 +1974,97 @@ export default {
       font-size: 12px;
       color: #94a3b8;
     }
+
+    .market-module-grid {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .market-module-row {
+      min-height: 132px;
+      padding: 14px;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      background: #f8fafc;
+      transition: border-color 0.2s, background 0.2s;
+
+      &:hover {
+        border-color: rgba(24, 144, 255, 0.45);
+        background: #ffffff;
+      }
+    }
+
+    .market-module-main {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .market-module-label {
+      color: #1e3a5f;
+      font-weight: 700;
+    }
+
+    .market-module-desc {
+      min-height: 34px;
+      color: #64748b;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .market-module-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+      color: #475569;
+      font-size: 12px;
+    }
+
+    .market-data-source-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .market-data-source {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border: 1px solid #dbeafe;
+      border-radius: 4px;
+      color: #2563eb;
+      background: #eff6ff;
+      font-size: 11px;
+
+      small {
+        color: #64748b;
+      }
+
+      &.configured {
+        border-color: #bbf7d0;
+        color: #15803d;
+        background: #f0fdf4;
+      }
+
+      &.missing {
+        border-color: #fed7aa;
+        color: #c2410c;
+        background: #fff7ed;
+      }
+    }
   }
 
   .settings-footer {
     position: fixed;
     bottom: 0;
-    left: 208px;
+    left: 0;
     right: 0;
     padding: 16px 24px;
     background: #fff;
@@ -1401,9 +2082,8 @@ export default {
     }
   }
 
-  // 暗黑主题
   &.theme-dark {
-    background: linear-gradient(180deg, #141414 0%, #1c1c1c 100%);
+    background: #0f0f10;
 
     .restart-alert {
       background: #1c1c1c;
@@ -1431,77 +2111,60 @@ export default {
     }
 
     .settings-nav {
-      background: #1c1c1c;
+      background: #181818;
       box-shadow: 0 4px 24px rgba(0, 0, 0, 0.25);
 
-      /deep/ .ant-menu-item {
+      ::v-deep .ant-menu-item {
         color: #c9d1d9;
         .anticon { color: #8b949e; }
 
         &:hover {
-          background: rgba(88, 166, 255, 0.12);
-          color: #58a6ff;
-          .anticon { color: #58a6ff; }
+          background: color-mix(in srgb, var(--primary-color, #1890ff) 12%, transparent);
+          color: var(--primary-color, #1890ff);
+          .anticon { color: var(--primary-color, #1890ff); }
         }
 
         &.ant-menu-item-selected {
-          background: linear-gradient(135deg, rgba(88, 166, 255, 0.18), rgba(19, 194, 194, 0.10));
-          color: #58a6ff;
-          .anticon { color: #58a6ff; }
+          background: linear-gradient(135deg, color-mix(in srgb, var(--primary-color, #1890ff) 18%, transparent), rgba(19, 194, 194, 0.10));
+          color: var(--primary-color, #1890ff);
+          .anticon { color: var(--primary-color, #1890ff); }
         }
       }
     }
 
     .settings-detail {
-      background: #1c1c1c;
+      background: #181818;
       box-shadow: 0 4px 24px rgba(0, 0, 0, 0.25);
 
       .detail-header {
         border-bottom-color: rgba(255, 255, 255, 0.08);
 
-        .detail-icon { color: #58a6ff; }
+        .detail-icon { color: var(--primary-color, #1890ff); }
         .detail-title { color: #e0e6ed; }
       }
 
       .search-result-group-tag {
-        background: rgba(88, 166, 255, 0.18);
-        color: #58a6ff;
+        background: color-mix(in srgb, var(--primary-color, #1890ff) 18%, transparent);
+        color: var(--primary-color, #1890ff);
+      }
+
+      .settings-subsection-heading {
+        border-top-color: rgba(255, 255, 255, 0.08);
+
+        span {
+          color: #e0e6ed;
+        }
+
+        small {
+          color: #8b949e;
+        }
       }
     }
 
     .ai-settings-panel {
-      .ai-runtime-panel {
-        background: #161b22;
-        border-color: rgba(88, 166, 255, 0.22);
-      }
-
-      .ai-runtime-header {
-        h4 {
-          color: #e0e6ed;
-        }
-
-        p {
-          color: #8b949e;
-        }
-      }
-
-      .ai-runtime-metrics {
-        /deep/ .ant-statistic-title {
-          color: #8b949e;
-        }
-
-        /deep/ .ant-statistic-content {
-          color: #e0e6ed;
-        }
-      }
-
-      .ai-model-list {
-        color: #8b949e;
-      }
-
       .ai-settings-section {
-        background: #161b22;
-        border-color: rgba(255, 255, 255, 0.08);
+        background: #141414;
+        border-color: #2a2a2a;
       }
 
       .ai-section-header {
@@ -1517,8 +2180,19 @@ export default {
       }
     }
 
+    ::v-deep .ant-alert-info {
+      background: #141414 !important;
+      border-color: #2a2a2a !important;
+      color: rgba(255, 255, 255, 0.82) !important;
+    }
+
+    ::v-deep .ant-alert-info .ant-alert-message,
+    ::v-deep .ant-alert-info .ant-alert-description {
+      color: rgba(255, 255, 255, 0.82) !important;
+    }
+
     .settings-form {
-      /deep/ .ant-form-item-label {
+      ::v-deep .ant-form-item-label {
         label {
           color: #c9d1d9;
         }
@@ -1532,61 +2206,102 @@ export default {
             color: #6e7681;
 
             &:hover {
-              color: #58a6ff;
+              color: var(--primary-color, #1890ff);
             }
           }
 
           .api-link {
-            background: rgba(24, 144, 255, 0.15);
-            color: #58a6ff;
+            background: color-mix(in srgb, var(--primary-color, #1890ff) 15%, transparent);
+            color: var(--primary-color, #1890ff);
 
             &:hover {
-              background: rgba(24, 144, 255, 0.25);
+              background: color-mix(in srgb, var(--primary-color, #1890ff) 25%, transparent);
             }
           }
         }
       }
 
-      /deep/ .ant-input,
-      /deep/ .ant-input-password,
-      /deep/ .ant-input-number,
-      /deep/ .ant-select-selection {
+      ::v-deep .ant-input,
+      ::v-deep .ant-input-password,
+      ::v-deep .ant-input-number,
+      ::v-deep .ant-select-selection {
         background: #141414;
         border-color: #2a2a2a;
         color: #c9d1d9;
 
         &:hover,
         &:focus {
-          border-color: @primary-color;
+          border-color: var(--primary-color, #1890ff);
         }
       }
 
-      /deep/ .ant-input-number-input {
+      ::v-deep .ant-input-number-input {
         background: transparent;
         color: #c9d1d9;
       }
 
-      /deep/ .ant-select-arrow {
+      ::v-deep .ant-select-arrow {
         color: #8b949e;
       }
 
       // Input trailing icons in dark mode (eye/clear/spinner) should stay readable
-      /deep/ .ant-input-suffix .anticon,
-      /deep/ .ant-input-clear-icon,
-      /deep/ .ant-input-clear-icon .anticon,
-      /deep/ .ant-input-number-handler-wrap {
+      ::v-deep .ant-input-suffix .anticon,
+      ::v-deep .ant-input-clear-icon,
+      ::v-deep .ant-input-clear-icon .anticon,
+      ::v-deep .ant-input-number-handler-wrap {
         color: #8b949e;
       }
 
-      /deep/ .ant-input-suffix .anticon:hover,
-      /deep/ .ant-input-clear-icon:hover,
-      /deep/ .ant-input-number-handler:hover .ant-input-number-handler-up-inner,
-      /deep/ .ant-input-number-handler:hover .ant-input-number-handler-down-inner {
-        color: #58a6ff;
+      ::v-deep .ant-input-suffix .anticon:hover,
+      ::v-deep .ant-input-clear-icon:hover,
+      ::v-deep .ant-input-number-handler:hover .ant-input-number-handler-up-inner,
+      ::v-deep .ant-input-number-handler:hover .ant-input-number-handler-down-inner {
+        color: var(--primary-color, #1890ff);
       }
 
       .field-default {
         color: #6e7681;
+      }
+
+      .market-module-row {
+        background: #161b22;
+        border-color: rgba(255, 255, 255, 0.08);
+
+        &:hover {
+          border-color: color-mix(in srgb, var(--primary-color, #1890ff) 45%, transparent);
+          background: #1f2630;
+        }
+      }
+
+      .market-module-label {
+        color: #e0e6ed;
+      }
+
+      .market-module-desc,
+      .market-module-meta {
+        color: #8b949e;
+      }
+
+      .market-data-source {
+        border-color: color-mix(in srgb, var(--primary-color, #1890ff) 25%, transparent);
+        color: var(--primary-color-hover, #79c0ff);
+        background: color-mix(in srgb, var(--primary-color, #1890ff) 10%, transparent);
+
+        small {
+          color: #8b949e;
+        }
+
+        &.configured {
+          border-color: rgba(63, 185, 80, 0.35);
+          color: #7ee787;
+          background: rgba(46, 160, 67, 0.12);
+        }
+
+        &.missing {
+          border-color: rgba(210, 153, 34, 0.35);
+          color: #f2cc60;
+          background: rgba(187, 128, 9, 0.12);
+        }
       }
     }
 
@@ -1598,10 +2313,10 @@ export default {
   }
 }
 
-// 响应式适配
 @media (max-width: 768px) {
   .settings-page {
-    padding: 16px;
+    padding: 12px !important;
+    padding-bottom: 104px !important;
 
     .settings-layout {
       flex-direction: column;
@@ -1619,21 +2334,166 @@ export default {
       padding: 16px;
     }
 
-    .ai-settings-panel {
-      .ai-runtime-header {
-        flex-direction: column;
-      }
-
-      .ai-runtime-actions {
-        width: 100%;
-        justify-content: space-between;
-      }
-    }
-
     .settings-footer {
       left: 0;
       padding: 12px 16px;
     }
+  }
+}
+
+.market-catalog-panel {
+  color: #1f2937;
+
+  .catalog-action-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    margin-bottom: 16px;
+
+    h4 { margin: 0 0 6px; font-size: 16px; color: #1f2937; }
+    p { margin: 0; color: #8c8c8c; }
+  }
+
+  .catalog-stats {
+    margin: 20px 0 24px;
+
+    ::v-deep .ant-statistic {
+      min-height: 96px;
+      padding: 14px 16px;
+      background: #f8fafc;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+    }
+  }
+  .catalog-section-title { margin: 22px 0 10px; font-weight: 600; }
+  .catalog-table-wrap { overflow-x: auto; }
+  .catalog-table {
+    width: 100%;
+    border-collapse: collapse;
+    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid #f0f0f0; }
+    th { color: #8c8c8c; font-weight: 500; background: #fafafa; }
+  }
+  .catalog-market-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .catalog-market-item {
+    display: flex;
+    justify-content: space-between;
+    padding: 12px 14px;
+    border: 1px solid #f0f0f0;
+    border-radius: 6px;
+    background: #fff;
+  }
+  .catalog-failures { margin-top: 12px; }
+  .catalog-failure-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 0;
+    span { color: #8c8c8c; word-break: break-word; }
+  }
+  .universe-sync-list { display: flex; width: 100%; flex-direction: column; gap: 8px; }
+  .universe-sync-row {
+    display: grid;
+    grid-template-columns: 24px minmax(150px, 1.5fr) repeat(3, minmax(105px, 1fr)) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid #f0f0f0;
+    border-radius: 7px;
+    background: #fff;
+  }
+  .universe-checkbox-spacer { width: 16px; }
+  .universe-sync-name,
+  .universe-sync-row > div { display: flex; min-width: 0; flex-direction: column; }
+  .universe-sync-row span { color: #8c8c8c; font-size: 11px; }
+  .universe-sync-row strong { overflow: hidden; color: #1f2937; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+.theme-dark .market-catalog-panel {
+  color: #e6edf3;
+
+  .catalog-action-row h4,
+  .catalog-section-title,
+  .catalog-table td,
+  .catalog-market-item,
+  .catalog-market-item strong,
+  .catalog-failure-item strong {
+    color: #e6edf3;
+  }
+
+  .catalog-table th {
+    color: #9da7b3;
+    background: #20242a;
+  }
+  .catalog-table td { background: #171a1f; }
+  .catalog-table th,
+  .catalog-table td,
+  .catalog-market-item { border-color: rgba(255, 255, 255, 0.1); }
+  .catalog-market-item { background: #171a1f; }
+  .catalog-action-row p { color: #8b949e; }
+  .catalog-failure-item span { color: #9da7b3; }
+  .universe-sync-row { border-color: rgba(255, 255, 255, 0.1); background: #171a1f; }
+  .universe-sync-row strong { color: #e6edf3; }
+  .universe-sync-row span { color: #8b949e; }
+
+  ::v-deep .catalog-stats .ant-statistic {
+    background: #171a1f;
+    border-color: rgba(255, 255, 255, 0.1);
+  }
+  ::v-deep .catalog-stats .ant-statistic-title { color: #9da7b3; }
+  ::v-deep .catalog-stats .ant-statistic-content { color: #f0f3f6; }
+
+  ::v-deep .ant-alert-warning {
+    background: #2b2517;
+    border-color: #66501d;
+  }
+  ::v-deep .ant-alert-warning .ant-alert-icon { color: #f0b429; }
+  ::v-deep .ant-alert-warning .ant-alert-message { color: #f6d675; }
+  ::v-deep .ant-alert-warning .ant-alert-description { color: #c9bd98; }
+  ::v-deep .ant-alert-success {
+    background: #132a20;
+    border-color: #245c3c;
+  }
+  ::v-deep .ant-alert-success .ant-alert-message { color: #7ee2a8; }
+  ::v-deep .ant-alert-success .ant-alert-description { color: #a9cdb8; }
+  ::v-deep .ant-alert-error {
+    background: #301a1c;
+    border-color: #713339;
+  }
+  ::v-deep .ant-alert-error .ant-alert-message { color: #ff9aa2; }
+  ::v-deep .ant-alert-error .ant-alert-description { color: #d8a4a8; }
+  ::v-deep .ant-alert-info {
+    background: #142536;
+    border-color: #28547a;
+  }
+  ::v-deep .ant-alert-info .ant-alert-message { color: #79c0ff; }
+  ::v-deep .ant-alert-info .ant-alert-description { color: #a9c7df; }
+
+  ::v-deep .catalog-failures.ant-collapse {
+    color: #e6edf3;
+    background: #171a1f;
+    border-color: rgba(255, 255, 255, 0.1);
+  }
+  ::v-deep .catalog-failures .ant-collapse-item { border-color: rgba(255, 255, 255, 0.1); }
+  ::v-deep .catalog-failures .ant-collapse-header { color: #d8dee4; }
+  ::v-deep .catalog-failures .ant-collapse-content {
+    color: #d8dee4;
+    background: #12151a;
+    border-color: rgba(255, 255, 255, 0.1);
+  }
+}
+
+@media (max-width: 768px) {
+  .market-catalog-panel {
+    .catalog-action-row { flex-direction: column; }
+    .catalog-action-row .ant-btn { width: 100%; }
+    .catalog-stats ::v-deep .ant-statistic { margin-bottom: 12px; }
+    .universe-sync-row { grid-template-columns: 24px minmax(0, 1fr) auto; }
+    .universe-sync-row > div:not(.universe-sync-name) { display: none; }
   }
 }
 </style>

@@ -18,7 +18,14 @@
 
       <!-- Symbol & Price Bar -->
       <div class="qt-symbol-bar">
-        <div class="qt-symbol-selector">
+        <div v-if="symbolLocked" class="qt-symbol-summary">
+          <div class="qt-symbol-summary-main">
+            <span class="qt-symbol-label">{{ $t('quickTrade.syncedWithChart') }}</span>
+            <strong class="qt-symbol-name">{{ currentSymbol || '-' }}</strong>
+          </div>
+          <a-tag class="qt-market-tag">{{ priceMarketParam }}</a-tag>
+        </div>
+        <div v-else class="qt-symbol-selector">
           <a-select
             v-model="currentSymbol"
             show-search
@@ -47,6 +54,7 @@
           </a-select>
         </div>
         <div class="qt-price-display" :class="priceChangeClass">
+          <span class="qt-price-label">{{ $t('quickTrade.syncedPrice') }}</span>
           <span class="qt-current-price">${{ formatPrice(currentPrice) }}</span>
         </div>
       </div>
@@ -56,49 +64,56 @@
 
           <!-- Credential Selector -->
           <div class="qt-section">
-            <div class="qt-label">{{ $t('quickTrade.exchange') }} <span class="qt-crypto-hint">{{ $t('quickTrade.cryptoOnly') }}</span></div>
+            <div class="qt-label">{{ accountLabel }} <span class="qt-crypto-hint">{{ accountHint }}</span></div>
             <a-select
               v-model="selectedCredentialId"
-              :placeholder="$t('quickTrade.selectExchange')"
+              :placeholder="accountPlaceholder"
               style="width: 100%"
               :get-popup-container="qtSelectPopupContainer"
               :dropdown-class-name="qtSelectDropdownClass"
               @change="onCredentialChange"
               :loading="credLoading"
-              :notFoundContent="$t('quickTrade.noExchange')"
+              :notFoundContent="isStockMarket ? $t('quickTrade.noBrokerAccount') : $t('quickTrade.noExchange')"
             >
               <a-select-option v-for="c in credentials" :key="c.id" :value="c.id">
                 {{ formatCredentialOptionLabel(c) }}
-                <a-tag v-if="c.enable_demo_trading" color="orange" size="small" style="margin-left: 6px;">{{ $t('quickTrade.testnetTag') }}</a-tag>
+                <a-tag v-if="c.enable_demo_trading" color="orange" size="small" style="margin-left: 6px;">{{ credentialEnvironmentLabel(c) }}</a-tag>
                 <a-tag v-if="c.market_type" size="small" style="margin-left: 6px;">{{ c.market_type }}</a-tag>
               </a-select-option>
             </a-select>
             <div class="qt-account-actions">
-              <a-button type="primary" block size="small" class="qt-add-account-btn" @click="showAddExchangeModal = true">
+              <a-button type="primary" block size="small" class="qt-add-account-btn" @click="handleAddAccountClick">
                 <a-icon type="plus" /> {{ $t('quickTrade.addAccountInline') }}
               </a-button>
             </div>
-            <!-- 合约 + 现货余额（与当前交易模式联动高亮） -->
             <div class="qt-balance" v-if="selectedCredentialId">
               <template v-if="balanceLoading">
                 <a-spin size="small" />
-                <span class="qt-balance-label qt-balance-loading-text">{{ $t('quickTrade.available') }}…</span>
+                <span class="qt-balance-label qt-balance-loading-text">{{ $t('quickTrade.available') }}...</span>
               </template>
               <template v-else>
-                <div
-                  class="qt-balance-line"
-                  :class="{ 'qt-balance-line--active': isSwapMode }"
-                >
-                  <span class="qt-balance-label">{{ $t('quickTrade.swapAvailable') }}</span>
-                  <span class="qt-balance-value">${{ formatPrice(swapBalanceAvailable) }}</span>
-                </div>
-                <div
-                  class="qt-balance-line"
-                  :class="{ 'qt-balance-line--active': !isSwapMode }"
-                >
-                  <span class="qt-balance-label">{{ $t('quickTrade.spotAvailable') }}</span>
-                  <span class="qt-balance-value">${{ formatPrice(spotBalanceAvailable) }}</span>
-                </div>
+                <template v-if="isStockMarket">
+                  <div class="qt-balance-line qt-balance-line--active">
+                    <span class="qt-balance-label">{{ $t('quickTrade.buyingPower') }}</span>
+                    <span class="qt-balance-value">${{ formatPrice(activeBalanceAvailable) }}</span>
+                  </div>
+                </template>
+                <template v-else>
+                  <div
+                    class="qt-balance-line"
+                    :class="{ 'qt-balance-line--active': isSwapMode }"
+                  >
+                    <span class="qt-balance-label">{{ $t('quickTrade.swapAvailable') }}</span>
+                    <span class="qt-balance-value">${{ formatPrice(swapBalanceAvailable) }}</span>
+                  </div>
+                  <div
+                    class="qt-balance-line"
+                    :class="{ 'qt-balance-line--active': !isSwapMode }"
+                  >
+                    <span class="qt-balance-label">{{ $t('quickTrade.spotAvailable') }}</span>
+                    <span class="qt-balance-value">${{ formatPrice(spotBalanceAvailable) }}</span>
+                  </div>
+                </template>
                 <div
                   v-if="balanceErrorMessage"
                   class="qt-balance-error-hint"
@@ -108,29 +123,6 @@
                 </div>
               </template>
             </div>
-          </div>
-
-          <!-- Direction Toggle -->
-          <div class="qt-section">
-            <div class="qt-direction-toggle" :class="{ 'qt-direction-toggle--spot': !isSwapMode }">
-              <div
-                class="qt-dir-btn qt-dir-long"
-                :class="{ active: side === 'buy', 'qt-dir-btn--solo': !isSwapMode }"
-                @click="setTradeSide('buy')"
-              >
-                <a-icon type="arrow-up" />
-                {{ isSwapMode ? $t('quickTrade.long') : $t('quickTrade.buySpot') }}
-              </div>
-              <div
-                v-if="isSwapMode"
-                class="qt-dir-btn qt-dir-short"
-                :class="{ active: side === 'sell' }"
-                @click="setTradeSide('sell')"
-              >
-                <a-icon type="arrow-down" /> {{ $t('quickTrade.short') }}
-              </div>
-            </div>
-            <div v-if="!isSwapMode" class="qt-hint-text qt-hint-inline">{{ $t('quickTrade.spotBuyOnlyHint') }}</div>
           </div>
 
           <!-- Order Type -->
@@ -160,7 +152,7 @@
 
           <!-- Amount (USDT) -->
           <div class="qt-section qt-amount-block">
-            <div class="qt-label">{{ $t('quickTrade.amount') }} (USDT)</div>
+            <div class="qt-label">{{ amountLabel }} ({{ orderCurrency }})</div>
             <a-input-number
               v-model="amount"
               :min="1"
@@ -180,10 +172,18 @@
                 {{ pct }}%
               </a-button>
             </div>
+            <div v-if="isSwapMode" class="qt-notional-summary">
+              {{ $t('quickTrade.marginNotionalFormula', {
+                margin: formatPrice(amount),
+                leverage: leverage,
+                notional: formatPrice(estimatedNotionalUsdt),
+                currency: orderCurrency
+              }) }}
+            </div>
           </div>
 
           <!-- Mode & Leverage -->
-          <div class="qt-section qt-card qt-mode-card">
+          <div v-if="isCryptoMarket" class="qt-section qt-card qt-mode-card">
             <div class="qt-section-title-row">
               <span class="qt-section-title">{{ isSwapMode ? $t('quickTrade.leverage') : $t('quickTrade.spotModeTitle') }}</span>
               <div class="qt-mode-toggle">
@@ -233,6 +233,16 @@
               </div>
             </template>
           </div>
+          <div v-else class="qt-section qt-card qt-mode-card qt-stock-mode-card">
+            <div class="qt-section-title-row">
+              <span class="qt-section-title">{{ $t('quickTrade.alpacaAccount') }}</span>
+              <span class="qt-optional-tag">1x</span>
+            </div>
+            <div class="qt-spot-info">
+              <a-icon type="bank" class="qt-spot-info-icon" />
+              <span class="qt-hint-text">{{ $t('quickTrade.stockSpotModeHint') }}</span>
+            </div>
+          </div>
 
           <!-- TP / SL (optional, always expanded) -->
           <div class="qt-section qt-card qt-tpsl-card">
@@ -265,23 +275,29 @@
             <div class="qt-hint-text qt-tpsl-record-hint">{{ $t('quickTrade.tpslRecordOnlyHint') }}</div>
           </div>
 
-          <!-- Submit Button (embedded: half-width inside left col) -->
+          <!-- Submit Buttons -->
           <div class="qt-submit-section qt-submit-section--embedded-left">
             <a-button
-              :type="side === 'buy' ? 'primary' : 'danger'"
+              type="primary"
               size="large"
-              block
-              :loading="submitting"
+              :loading="submittingSide === 'buy'"
               :disabled="!canSubmit"
-              @click="handleSubmit"
-              class="qt-submit-btn"
-              :class="[side === 'buy' ? 'qt-btn-long' : 'qt-btn-short']"
+              @click="handleSubmit('buy')"
+              class="qt-submit-btn qt-btn-long"
             >
-              <a-icon :type="side === 'buy' ? 'arrow-up' : 'arrow-down'" />
-              {{ isSwapMode
-                ? (side === 'buy' ? $t('quickTrade.buyLong') : $t('quickTrade.sellShort'))
-                : $t('quickTrade.buySpot') }}
-              {{ symbol }}
+              <a-icon type="arrow-up" />
+              {{ buyActionText }}
+            </a-button>
+            <a-button
+              type="danger"
+              size="large"
+              :loading="submittingSide === 'sell'"
+              :disabled="!canSubmit"
+              @click="handleSubmit('sell')"
+              class="qt-submit-btn qt-btn-short"
+            >
+              <a-icon type="arrow-down" />
+              {{ sellActionText }}
             </a-button>
           </div>
 
@@ -319,6 +335,10 @@
                 <div class="qt-pos-row">
                   <span>{{ $t('quickTrade.posSize') }}</span>
                   <span>{{ pos.size }}</span>
+                </div>
+                <div class="qt-pos-row">
+                  <span>{{ $t('quickTrade.positionValue') }}</span>
+                  <span>{{ formatPrice(pos.notional_usdt) }} USDT</span>
                 </div>
                 <div class="qt-pos-row">
                   <span>{{ $t('quickTrade.entryPrice') }}</span>
@@ -403,12 +423,14 @@
 <script>
 import { mapState } from 'vuex'
 import { listExchangeCredentials } from '@/api/credentials'
-import { formatExchangeCredentialLabel } from '@/utils/exchangeCredential'
+import { formatExchangeCredentialLabel, isQuickTradeExchangeCredential } from '@/utils/exchangeCredential'
 import ExchangeAccountModal from '@/components/ExchangeAccountModal/ExchangeAccountModal.vue'
 import { placeQuickOrder, getQuickTradeBalance, getQuickTradePosition, getQuickTradeHistory, closeQuickTradePosition } from '@/api/quick-trade'
 import { searchSymbols, getWatchlist } from '@/api/market'
 import { getUserInfo } from '@/api/login'
 import request from '@/utils/request'
+import { createVisibilityPolling } from '@/utils/visibilityPolling'
+import { broker } from '@/api/broker'
 
 export default {
   name: 'QuickTradePanel',
@@ -416,14 +438,14 @@ export default {
   props: {
     visible: { type: Boolean, default: false },
     symbol: { type: String, default: '' },
-    presetSide: { type: String, default: '' }, // 'buy' or 'sell' — pre-filled from AI signal
+    presetSide: { type: String, default: '' }, // 'buy' or 'sell' 閳?pre-filled from AI signal
     presetPrice: { type: Number, default: 0 },
     source: { type: String, default: 'manual' }, // ai_radar / ai_analysis / indicator / manual
     marketType: { type: String, default: 'swap' }, // swap / spot
+    market: { type: String, default: 'Crypto' },
+    symbolLocked: { type: Boolean, default: false },
     embedded: { type: Boolean, default: false },
-    /** 指标 IDE 右侧浮动面板：更紧凑的分区与卡片样式 */
     embeddedIde: { type: Boolean, default: false },
-    /** 与图表工具栏共用：全屏时挂到全屏根，否则 body（IDE 内由父组件传入 chartToolbarGetPopupContainer） */
     overlayGetContainer: { type: Function, default: null }
   },
   data () {
@@ -451,22 +473,24 @@ export default {
       slPrice: null,
       // state
       submitting: false,
-      closingPositionSide: null, // 'long' | 'short' | null — which leg is closing
+      submittingSide: '',
+      closingPositionSide: null, // 'long' | 'short' | null
       currentPrice: 0,
       currentPositions: [],
       recentTrades: [],
-      historyCollapsed: true, // 交易记录默认折叠
-      closeScope: 'full', // full | system_tracked（合约一键平仓范围）
+      historyCollapsed: true,
+      closeScope: 'full', // full | system_tracked
       // symbol search
       currentSymbol: '',
       symbolSuggestions: [],
       symbolSearching: false,
       symbolSearchTimer: null,
-      userId: null, // 用户ID，用于获取自选列表
-      // constants
+      userId: null,
       quickAmountPcts: [10, 25, 50, 75, 100],
       // polling
       pollTimer: null,
+      pricePoller: null,
+      accountPoller: null,
       showAddExchangeModal: false
     }
   },
@@ -480,10 +504,43 @@ export default {
     qtSelectDropdownClass () {
       return this.embeddedIde ? 'ide-qt-select-dropdown' : ''
     },
-    isSwapMode () {
-      return this.tradeMode === 'swap'
+    normalizedMarket () {
+      return String(this.market || '').trim() || 'Crypto'
     },
-    /** 刻度均匀分布，避免 2/5/10 挤在滑轨左侧重叠 */
+    isStockMarket () {
+      return ['USStock', 'Stock', 'Stocks'].includes(this.normalizedMarket)
+    },
+    isCryptoMarket () {
+      return this.normalizedMarket === 'Crypto'
+    },
+    tradableMarketSupported () {
+      return this.isCryptoMarket || this.isStockMarket
+    },
+    priceMarketParam () {
+      return this.isStockMarket ? 'USStock' : 'Crypto'
+    },
+    orderCurrency () {
+      return this.isStockMarket ? 'USD' : 'USDT'
+    },
+    amountLabel () {
+      return this.$t(this.isSwapMode ? 'quickTrade.marginAmount' : 'quickTrade.amount')
+    },
+    estimatedNotionalUsdt () {
+      const amount = Math.max(0, Number(this.amount) || 0)
+      return this.isSwapMode ? amount * Math.max(1, Number(this.leverage) || 1) : amount
+    },
+    accountLabel () {
+      return this.isStockMarket ? this.$t('quickTrade.brokerAccount') : this.$t('quickTrade.exchange')
+    },
+    accountPlaceholder () {
+      return this.isStockMarket ? this.$t('quickTrade.selectBrokerAccount') : this.$t('quickTrade.selectExchange')
+    },
+    accountHint () {
+      return this.isStockMarket ? this.$t('quickTrade.usStockSpotOnly') : this.$t('quickTrade.cryptoAccountHint')
+    },
+    isSwapMode () {
+      return this.isCryptoMarket && this.tradeMode === 'swap'
+    },
     leverageMarks () {
       const keys = this.embeddedIde ? [1, 50, 125] : [1, 25, 50, 100, 125]
       return keys.reduce((acc, v) => {
@@ -492,7 +549,7 @@ export default {
       }, {})
     },
     effectiveMarketType () {
-      return this.tradeMode
+      return this.isStockMarket ? 'spot' : this.tradeMode
     },
     swapBalanceAvailable () {
       const leg = this.balance && this.balance.swap
@@ -514,13 +571,13 @@ export default {
       if (!err) return ''
       if (/40018|Invalid IP|invalid ip/i.test(err)) {
         const ip = (this.balance && this.balance.request_ip) || ''
-        return this.$t('quickTrade.errorBitgetIpWhitelist', { ip: ip || '—' })
+        return this.$t('quickTrade.errorBitgetIpWhitelist', { ip: ip || '-' })
       }
       if (this.balance && this.balance.error_hint_key) {
         const key = this.balance.error_hint_key
         if (this.$te && this.$te(key)) return this.$t(key)
       }
-      return err.length > 120 ? `${err.slice(0, 120)}…` : err
+      return err.length > 120 ? `${err.slice(0, 120)}...` : err
     },
     priceStep () {
       if (this.currentPrice > 10000) return 1
@@ -535,10 +592,19 @@ export default {
       return 4
     },
     canSubmit () {
-      return this.selectedCredentialId && this.currentSymbol && this.amount > 0 && !this.submitting
+      return this.tradableMarketSupported && this.selectedCredentialId && this.selectedCredential && this.currentSymbol && this.amount > 0 && !this.submitting
+    },
+    selectedCredential () {
+      return this.credentials.find(c => c.id === this.selectedCredentialId)
     },
     priceChangeClass () {
       return ''
+    },
+    buyActionText () {
+      return this.isSwapMode ? this.$t('quickTrade.buyLong') : this.$t('quickTrade.buySpot')
+    },
+    sellActionText () {
+      return this.isSwapMode ? this.$t('quickTrade.sellShort') : this.$t('quickTrade.sellSpot')
     },
     collapseStyle () {
       return { background: 'transparent', borderRadius: '4px', border: 0, overflow: 'hidden' }
@@ -557,7 +623,6 @@ export default {
   },
   watch: {
     visible (val) {
-      /* 嵌入指标 IDE：右侧抽屉用 v-if 挂载/销毁；Tab 场景已移除 */
       if (this.embedded) {
         if (val) {
           this.init()
@@ -586,8 +651,18 @@ export default {
           this.loadPosition()
         }
         // Emit symbol change to parent
-        this.$emit('update:symbol', val)
+        if (!this.symbolLocked) this.$emit('update:symbol', val)
       }
+    },
+    market () {
+      this.tradeMode = this.isStockMarket ? 'spot' : (this.marketType === 'spot' ? 'spot' : 'swap')
+      this.selectedCredentialId = undefined
+      this.resetBalance()
+      this.currentPositions = []
+      this.recentTrades = []
+      this.loadCredentials()
+      this.loadWatchlistSymbols()
+      if (this.currentSymbol) this.loadPrice()
     },
     selectedCredentialId (val) {
       // Reload position when credential changes
@@ -613,8 +688,9 @@ export default {
       })
     },
     tradeMode (val) {
-      if (val === 'spot' && this.side === 'sell') {
-        this.side = 'buy'
+      if (this.isStockMarket && val !== 'spot') {
+        this.tradeMode = 'spot'
+        return
       }
       this.$nextTick(() => {
         if (this.selectedCredentialId) {
@@ -632,7 +708,16 @@ export default {
     }
   },
   methods: {
+    credentialEnvironmentLabel (credential) {
+      const environment = String((credential && credential.environment) || '').toLowerCase()
+      return this.$t(environment === 'testnet'
+        ? 'profile.exchange.environmentTestnet'
+        : 'profile.exchange.environmentDemo')
+    },
     formatCredentialOptionLabel (cred) {
+      if (cred && cred.type === 'broker') {
+        return cred.name || this.$t('quickTrade.alpacaAccount')
+      }
       return formatExchangeCredentialLabel(cred, {
         unnamed: this.$t('brokerAccounts.cryptoSection.unnamed')
       })
@@ -656,20 +741,11 @@ export default {
       if (el && fs && typeof fs.contains === 'function' && fs.contains(el)) return fs
       return document.body
     },
-    setTradeSide (s) {
-      if (s === 'sell' && !this.isSwapMode) {
-        this.$message.warning(this.$t('quickTrade.shortDisabledSpot'))
-        return
-      }
-      this.side = s
-    },
     async init () {
       // Initialize current symbol from prop
       this.currentSymbol = this.symbol || ''
       if (this.presetSide) this.side = this.presetSide
-      if (this.marketType === 'spot') {
-        this.tradeMode = 'spot'
-      }
+      this.tradeMode = this.isStockMarket ? 'spot' : (this.marketType === 'spot' ? 'spot' : 'swap')
       if (this.presetPrice > 0) {
         this.currentPrice = this.presetPrice
         this.limitPrice = this.presetPrice
@@ -712,6 +788,124 @@ export default {
         console.warn('loadUserInfo error:', e)
       }
     },
+    apiPayload (res) {
+      if (!res) return {}
+      if (res.data && typeof res.data === 'object') return res.data.data || res.data
+      return res
+    },
+    apiSuccess (res) {
+      return !!(res && (res.success === true || res.code === 1 || (res.data && res.data.success === true)))
+    },
+    normalizeBrokerSymbol (symbol) {
+      return String(symbol || '').replace(/^USStock:/i, '').trim()
+    },
+    resetBalance () {
+      this.balance = {
+        available: 0,
+        total: 0,
+        swap: { available: 0, total: 0 },
+        spot: { available: 0, total: 0 }
+      }
+    },
+    toFiniteNumber (value, fallback = 0) {
+      const n = parseFloat(value)
+      return Number.isFinite(n) ? n : fallback
+    },
+    pickNumber (source, keys, fallback = 0) {
+      const obj = source || {}
+      for (const key of keys) {
+        if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') {
+          return this.toFiniteNumber(obj[key], fallback)
+        }
+      }
+      return fallback
+    },
+    pickOptionalNumber (source, keys) {
+      const obj = source || {}
+      for (const key of keys) {
+        if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') {
+          return this.toFiniteNumber(obj[key], 0)
+        }
+      }
+      return null
+    },
+    inferPositionSide (position, rawQty) {
+      const rawSide = String(
+        position.side ||
+        position.position_side ||
+        position.positionSide ||
+        position.pos_side ||
+        position.holdSide ||
+        ''
+      ).toLowerCase()
+      if (rawSide.includes('short') || rawSide.includes('sell')) return 'short'
+      if (rawSide.includes('long') || rawSide.includes('buy')) return 'long'
+      return rawQty < 0 ? 'short' : 'long'
+    },
+    calculatePositionPnl (side, size, entryPrice, markPrice) {
+      if (!(size > 0 && entryPrice > 0 && markPrice > 0)) return null
+      return side === 'short'
+        ? (entryPrice - markPrice) * size
+        : (markPrice - entryPrice) * size
+    },
+    normalizePosition (position, options = {}) {
+      const rawQty = this.pickNumber(position, ['size', 'qty', 'quantity', 'position', 'positionAmt', 'contracts'], 0)
+      const size = Math.abs(rawQty)
+      const side = this.inferPositionSide(position, rawQty)
+      const entryPrice = this.pickNumber(position, ['entry_price', 'avg_entry_price', 'avgEntryPrice', 'entryPrice', 'average_price', 'avgPrice'], 0)
+      const markPrice = this.pickNumber(position, ['mark_price', 'markPrice', 'current_price', 'currentPrice', 'last_price', 'lastPrice'], this.currentPrice || 0)
+      const providedNotional = this.pickOptionalNumber(position, ['notional_usdt', 'notionalUsd', 'notional_usd', 'notional', 'positionValue', 'position_value', 'value'])
+      const notionalUsdt = providedNotional !== null && Math.abs(providedNotional) > 0
+        ? Math.abs(providedNotional)
+        : (size > 0 && markPrice > 0 ? size * markPrice : 0)
+      const providedPnl = this.pickOptionalNumber(position, ['unrealized_pnl', 'unrealizedPnl', 'unrealized_pl', 'unrealizedPL', 'profit', 'pnl'])
+      const computedPnl = this.calculatePositionPnl(side, size, entryPrice, markPrice)
+      const shouldPreferComputed = options.preferComputedPnl || this.isStockMarket || this.effectiveMarketType === 'spot'
+      const unrealizedPnl = shouldPreferComputed
+        ? (computedPnl !== null ? computedPnl : (providedPnl !== null ? providedPnl : 0))
+        : (providedPnl !== null ? providedPnl : (computedPnl !== null ? computedPnl : 0))
+      return {
+        ...position,
+        side,
+        size,
+        entry_price: entryPrice,
+        mark_price: markPrice,
+        notional_usdt: notionalUsdt,
+        unrealized_pnl: unrealizedPnl,
+        leverage: this.pickNumber(position, ['leverage'], position.leverage || 1)
+      }
+    },
+    refreshPositionMarks (price = this.currentPrice) {
+      const mark = this.toFiniteNumber(price, 0)
+      if (!(mark > 0) || !Array.isArray(this.currentPositions) || this.currentPositions.length === 0) return
+      this.currentPositions = this.currentPositions.map(pos => this.normalizePosition({
+        ...pos,
+        mark_price: mark,
+        current_price: mark,
+        unrealized_pnl: undefined,
+        unrealizedPnl: undefined,
+        unrealized_pl: undefined,
+        unrealizedPL: undefined
+      }, { preferComputedPnl: true }))
+    },
+    applyNewPrice (price) {
+      const parsed = parseFloat(price || 0)
+      if (parsed > 0) {
+        const oldPrice = this.currentPrice
+        this.currentPrice = parsed
+        if (this.limitPrice === 0 || this.limitPrice === this.presetPrice || this.limitPrice === oldPrice) {
+          this.limitPrice = parsed
+        }
+        this.refreshPositionMarks(parsed)
+      }
+    },
+    handleAddAccountClick () {
+      if (this.isStockMarket) {
+        this.$router.push('/broker-accounts')
+        return
+      }
+      this.showAddExchangeModal = true
+    },
     async loadWatchlistSymbols () {
       if (!this.userId) {
         // If no userId, try to load it first
@@ -722,19 +916,18 @@ export default {
         }
       }
       try {
-        // Load watchlist and filter crypto symbols
+        const targetMarket = this.priceMarketParam.toLowerCase()
         const res = await getWatchlist({ userid: this.userId })
         if (res && res.code === 1 && res.data) {
-          // Filter only Crypto market symbols
-          const cryptoSymbols = (res.data || []).filter(item =>
-            (item.market || '').toLowerCase() === 'crypto'
+          const symbols = (res.data || []).filter(item =>
+            (item.market || '').toLowerCase() === targetMarket
           ).map(item => ({
             value: item.symbol || '',
             symbol: item.symbol || '',
             name: item.name || ''
           })).filter(item => item.value)
 
-          this.symbolSuggestions = cryptoSymbols
+          this.symbolSuggestions = symbols
         }
       } catch (e) {
         console.warn('loadWatchlistSymbols error:', e)
@@ -756,7 +949,7 @@ export default {
       this.symbolSearchTimer = setTimeout(async () => {
         this.symbolSearching = true
         try {
-          const res = await searchSymbols({ market: 'Crypto', keyword: value.trim(), limit: 20 })
+          const res = await searchSymbols({ market: this.priceMarketParam, keyword: value.trim(), limit: 20 })
           if (res && res.code === 1 && res.data) {
             this.symbolSuggestions = (res.data.items || res.data || []).map(item => ({
               value: item.symbol || '',
@@ -784,7 +977,7 @@ export default {
           this.loadPosition()
         }
         // Emit to parent
-        this.$emit('update:symbol', value)
+        if (!this.symbolLocked) this.$emit('update:symbol', value)
       }
     },
     async loadPrice () {
@@ -793,27 +986,34 @@ export default {
         return
       }
       try {
-        // Use market API to get current price
         const res = await request({
           url: '/api/market/price',
           method: 'get',
           params: {
-            market: 'Crypto',
+            market: this.priceMarketParam,
             symbol: this.currentSymbol
           }
         })
         if (res && res.code === 1 && res.data) {
-          const price = parseFloat(res.data.price || 0)
-          if (price > 0) {
-            this.currentPrice = price
-            // Update limit price if it's 0 or same as old price
-            if (this.limitPrice === 0 || this.limitPrice === this.presetPrice) {
-              this.limitPrice = price
-            }
-          }
+          this.applyNewPrice(res.data.price || res.data.latest || res.data.last)
+          return
+        }
+        if (this.isStockMarket) {
+          const quote = await broker.alpaca.quote(this.normalizeBrokerSymbol(this.currentSymbol), { marketType: 'USStock' })
+          const data = this.apiPayload(quote)
+          this.applyNewPrice(data.price || data.latest || data.last || data.ask || data.bid)
         }
       } catch (e) {
         console.warn('loadPrice error:', e)
+        if (this.isStockMarket) {
+          try {
+            const quote = await broker.alpaca.quote(this.normalizeBrokerSymbol(this.currentSymbol), { marketType: 'USStock' })
+            const data = this.apiPayload(quote)
+            this.applyNewPrice(data.price || data.latest || data.last || data.ask || data.bid)
+          } catch (stockErr) {
+            console.warn('load stock price error:', stockErr)
+          }
+        }
         // Don't reset price on error, keep current value
       }
     },
@@ -826,15 +1026,40 @@ export default {
     async loadCredentials () {
       this.credLoading = true
       try {
+        if (this.isStockMarket) {
+          const status = await broker.alpaca.status()
+          const payload = this.apiPayload(status)
+          const connected = !!(payload.connected || payload.isConnected || payload.status === 'connected')
+          this.credentials = connected
+            ? [{
+                id: 'alpaca',
+                type: 'broker',
+                broker_id: 'alpaca',
+                exchange_id: 'alpaca',
+                name: this.$t('quickTrade.alpacaAccount'),
+                market_type: 'USStock'
+              }]
+            : []
+          if (this.selectedCredentialId && !this.credentials.some(c => c.id === this.selectedCredentialId)) {
+            this.selectedCredentialId = undefined
+            this.resetBalance()
+            this.currentPositions = []
+          }
+          if (!this.selectedCredentialId && this.credentials.length > 0) {
+            this.selectedCredentialId = this.credentials[0].id
+            this.onCredentialChange(this.selectedCredentialId)
+          }
+          return
+        }
         const res = await listExchangeCredentials()
         if (res.code === 1 && res.data) {
           const all = res.data.items || res.data || []
-          // Quick Trade only supports crypto exchanges — filter out IBKR, MT5, etc.
-          const NON_CRYPTO = ['ibkr', 'mt5']
-          this.credentials = all.filter(c => {
-            const eid = (c.exchange_id || c.name || '').toLowerCase()
-            return !NON_CRYPTO.includes(eid)
-          })
+          this.credentials = all.filter(isQuickTradeExchangeCredential)
+          if (this.selectedCredentialId && !this.credentials.some(c => c.id === this.selectedCredentialId)) {
+            this.selectedCredentialId = undefined
+            this.resetBalance()
+            this.currentPositions = []
+          }
           // Auto-select first if none selected
           if (!this.selectedCredentialId && this.credentials.length > 0) {
             this.selectedCredentialId = this.credentials[0].id
@@ -851,15 +1076,22 @@ export default {
       const prevId = this.selectedCredentialId
       await this.loadCredentials()
       const newId = data && (data.id || data.credential_id)
-      if (newId) {
+      if (newId && this.credentials.some(c => c.id === newId)) {
         this.selectedCredentialId = newId
         await this.onCredentialChange(newId)
+      } else if (newId) {
+        this.$message.warning(this.$t('quickTrade.noExchange'))
       } else if (!prevId && this.credentials.length === 1) {
         this.selectedCredentialId = this.credentials[0].id
         await this.onCredentialChange(this.selectedCredentialId)
       }
     },
     async onCredentialChange (credId) {
+      if (!this.credentials.some(c => c.id === credId)) {
+        this.selectedCredentialId = undefined
+        this.$message.warning(this.isStockMarket ? this.$t('quickTrade.noBrokerAccount') : this.$t('quickTrade.noExchange'))
+        return
+      }
       this.selectedCredentialId = credId
       await this.loadBalance()
       await this.loadPosition()
@@ -868,6 +1100,20 @@ export default {
       if (!this.selectedCredentialId) return
       this.balanceLoading = true
       try {
+        if (this.isStockMarket) {
+          const res = await broker.alpaca.account()
+          const d = this.apiPayload(res)
+          const available = parseFloat(d.buying_power || d.buyingPower || d.cash || 0) || 0
+          const total = parseFloat(d.equity || d.portfolio_value || d.portfolioValue || d.cash || available) || available
+          this.balance = {
+            available,
+            total,
+            currency: 'USD',
+            swap: { available: 0, total: 0 },
+            spot: { available, total }
+          }
+          return
+        }
         const res = await getQuickTradeBalance({
           credential_id: this.selectedCredentialId,
           market_type: this.effectiveMarketType
@@ -899,12 +1145,7 @@ export default {
             this.$message.warning(this.balanceErrorMessage || d.error, 6)
           }
         } else {
-          this.balance = {
-            available: 0,
-            total: 0,
-            swap: { available: 0, total: 0 },
-            spot: { available: 0, total: 0 }
-          }
+          this.resetBalance()
         }
       } catch (e) {
         console.warn('loadBalance error:', e)
@@ -925,6 +1166,19 @@ export default {
         return
       }
       try {
+        if (this.isStockMarket) {
+          const res = await broker.alpaca.positions()
+          const payload = this.apiPayload(res)
+          const items = Array.isArray(payload) ? payload : (payload.positions || payload.items || payload.data || [])
+          const target = this.normalizeBrokerSymbol(this.currentSymbol).toUpperCase()
+          const matched = (items || []).filter(p => this.normalizeBrokerSymbol(p.symbol || p.asset_symbol || '').toUpperCase() === target)
+          this.currentPositions = matched.map(p => this.normalizePosition({
+            ...p,
+            side: 'long',
+            leverage: 1
+          }, { preferComputedPnl: true }))
+          return this.currentPositions.length > 0
+        }
         console.log('Loading position:', { credential_id: this.selectedCredentialId, symbol: this.currentSymbol, market_type: this.effectiveMarketType })
         const res = await getQuickTradePosition({
           credential_id: this.selectedCredentialId,
@@ -933,7 +1187,7 @@ export default {
         })
         console.log('Position response:', res)
         if (res.code === 1 && res.data && res.data.positions && res.data.positions.length > 0) {
-          this.currentPositions = res.data.positions
+          this.currentPositions = res.data.positions.map(p => this.normalizePosition(p))
           console.log('Positions loaded:', this.currentPositions.length)
           return true
         } else {
@@ -965,6 +1219,20 @@ export default {
     },
     async loadHistory () {
       try {
+        if (this.isStockMarket) {
+          const res = await broker.alpaca.orders({ limit: 5, status: 'all' })
+          const payload = this.apiPayload(res)
+          const items = Array.isArray(payload) ? payload : (payload.orders || payload.items || payload.data || [])
+          this.recentTrades = (items || []).slice(0, 5).map(o => ({
+            id: o.id || o.order_id || `${o.symbol}-${o.created_at || Date.now()}`,
+            symbol: o.symbol || this.currentSymbol,
+            side: o.side || 'buy',
+            amount: parseFloat(o.notional || o.filled_avg_price || o.limit_price || 0) || 0,
+            status: o.status || '',
+            created_at: o.created_at || o.submitted_at || o.updated_at
+          }))
+          return
+        }
         const res = await getQuickTradeHistory({ limit: 5 })
         if (res.code === 1 && res.data) {
           this.recentTrades = res.data.trades || []
@@ -979,14 +1247,20 @@ export default {
         this.amount = Math.floor(avail * pct / 100 * 100) / 100
       }
     },
-    async handleSubmit () {
+    async handleSubmit (side = 'buy') {
       if (!this.canSubmit) return
+      this.side = side
       this.submitting = true
+      this.submittingSide = side
       try {
+        if (this.isStockMarket) {
+          await this.submitAlpacaOrder(side)
+          return
+        }
         const payload = {
           credential_id: this.selectedCredentialId,
           symbol: this.currentSymbol,
-          side: this.side,
+          side,
           order_type: this.orderType,
           amount: this.amount,
           price: this.orderType === 'limit' ? this.limitPrice : 0,
@@ -1024,6 +1298,47 @@ export default {
         })
       } finally {
         this.submitting = false
+        this.submittingSide = ''
+      }
+    },
+    async submitAlpacaOrder (side) {
+      const price = this.orderType === 'limit' ? parseFloat(this.limitPrice || 0) : parseFloat(this.currentPrice || 0)
+      if (!(price > 0)) {
+        this.$notification.error({
+          message: this.$t('quickTrade.orderFailed'),
+          description: this.$t('quickTrade.enterPrice')
+        })
+        return
+      }
+      const quantity = Number((parseFloat(this.amount || 0) / price).toFixed(6))
+      if (!(quantity > 0)) {
+        this.$notification.error({
+          message: this.$t('quickTrade.orderFailed'),
+          description: this.$t('quickTrade.errorHints.invalidSize')
+        })
+        return
+      }
+      const payload = {
+        symbol: this.normalizeBrokerSymbol(this.currentSymbol),
+        side,
+        quantity,
+        marketType: 'USStock',
+        orderType: this.orderType,
+        price: this.orderType === 'limit' ? price : undefined,
+        source: this.source
+      }
+      const res = await broker.alpaca.placeOrder(payload)
+      if (this.apiSuccess(res)) {
+        this.$emit('order-success', this.apiPayload(res))
+        await this.loadBalance()
+        await this.loadHistory()
+        await this.loadPositionWithRetry()
+      } else {
+        const data = this.apiPayload(res)
+        this.$notification.error({
+          message: this.$t('quickTrade.orderFailed'),
+          description: data.msg || data.message || ''
+        })
       }
     },
     async handleClosePosition (pos) {
@@ -1031,6 +1346,31 @@ export default {
       const leg = (pos.side || '').toLowerCase()
       this.closingPositionSide = leg || null
       try {
+        if (this.isStockMarket) {
+          const qty = parseFloat(pos.size || pos.qty || 0) || 0
+          if (!(qty > 0)) return
+          const res = await broker.alpaca.placeOrder({
+            symbol: this.normalizeBrokerSymbol(this.currentSymbol),
+            side: 'sell',
+            quantity: Number(qty.toFixed(6)),
+            marketType: 'USStock',
+            orderType: 'market',
+            source: 'manual'
+          })
+          if (this.apiSuccess(res)) {
+            this.$message.success(this.$t('quickTrade.positionClosed'))
+            await this.loadBalance()
+            await this.loadHistory()
+            await this.loadPositionWithRetry()
+          } else {
+            const data = this.apiPayload(res)
+            this.$notification.error({
+              message: this.$t('quickTrade.orderFailed'),
+              description: data.msg || data.message || ''
+            })
+          }
+          return
+        }
         const payload = {
           credential_id: this.selectedCredentialId,
           symbol: this.currentSymbol,
@@ -1069,18 +1409,29 @@ export default {
     },
     startPolling () {
       this.stopPolling()
-      this.pollTimer = setInterval(() => {
+      this.pricePoller = createVisibilityPolling(() => {
         if (this.currentSymbol) {
-          // Always update price
           this.loadPrice()
         }
+      }, 10000, { immediate: false })
+      this.accountPoller = createVisibilityPolling(() => {
         if (this.selectedCredentialId && this.currentSymbol) {
           this.loadBalance()
           this.loadPosition()
         }
-      }, 10000)
+      }, 15000, { immediate: false })
+      this.pricePoller.start()
+      this.accountPoller.start()
     },
     stopPolling () {
+      if (this.pricePoller) {
+        this.pricePoller.stop()
+        this.pricePoller = null
+      }
+      if (this.accountPoller) {
+        this.accountPoller.stop()
+        this.accountPoller = null
+      }
       if (this.pollTimer) {
         clearInterval(this.pollTimer)
         this.pollTimer = null
@@ -1091,7 +1442,6 @@ export default {
       this.$emit('update:visible', false)
     },
     handleHistoryCollapse (activeKeys) {
-      // activeKeys 是数组，如果包含 'history' 则展开，否则折叠
       this.historyCollapsed = !activeKeys.includes('history')
     },
     formatPrice (val) {
@@ -1116,7 +1466,7 @@ export default {
 
 <style lang="less" scoped>
 .quick-trade-drawer {
-  /deep/ .ant-drawer-body {
+  ::v-deep .ant-drawer-body {
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -1165,7 +1515,6 @@ export default {
   border-radius: 0;
   overflow: visible;
   background: transparent;
-  /* 与 Tab 内容区留出边距，避免左右贴边 */
   .qt-embedded-split--cols {
     padding: 8px 18px 12px;
   }
@@ -1187,7 +1536,6 @@ export default {
   .qt-mode-card { margin-top: 8px; }
   .qt-tpsl-card { margin-top: 8px; }
 
-  /* ---- 杠杆卡片：内部元素纵向间距 ---- */
   .qt-mode-card .qt-section-title-row {
     margin-bottom: 14px;
   }
@@ -1206,7 +1554,6 @@ export default {
     margin-top: 14px;
   }
 
-  /* ---- 止盈止损卡片：内部元素纵向间距 ---- */
   .qt-tpsl-card .qt-section-title-row {
     margin-bottom: 14px;
   }
@@ -1221,13 +1568,11 @@ export default {
     margin-top: 16px;
   }
 
-  /* ---- 提交按钮：嵌入左列内半宽 ---- */
   .qt-submit-section--embedded-left {
     padding: 12px 0 4px;
     .qt-submit-btn { height: 40px; font-size: 14px; border-radius: 8px; }
   }
 
-  /* ---- 右列：持仓 + 交易记录 ---- */
   .qt-position-section { padding: 0 0 10px; }
   .qt-history-section { padding: 0 0 10px; }
 
@@ -1237,9 +1582,7 @@ export default {
   .qt-account-actions .qt-add-account-btn { height: 30px; }
 }
 
-/* 指标 IDE 浮动闪电交易：分区更清晰 */
 .quick-trade-embedded.qt-embedded-ide {
-  /* 与父级 ide-quick-panel-body 的 12px 横向留白一致，覆盖通用 embedded 的 18px */
   .qt-embedded-split--cols {
     padding: 0 12px 12px;
     gap: 14px;
@@ -1264,7 +1607,7 @@ export default {
     background: linear-gradient(135deg, #f8fafc 0%, #eef2f7 100%);
     border: 1px solid rgba(15, 23, 42, 0.08);
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    /deep/ .ant-select-selection {
+    ::v-deep .ant-select-selection {
       border-radius: 8px;
       border-color: #e2e8f0;
     }
@@ -1360,17 +1703,61 @@ export default {
   gap: 8px;
   .qt-symbol-selector {
     width: 100%;
-    /deep/ .ant-select {
+    ::v-deep .ant-select {
       width: 100%;
     }
-    /deep/ .ant-select-selection {
+    ::v-deep .ant-select-selection {
       border-radius: 6px;
       border: 1px solid #d9d9d9;
     }
   }
+  .qt-symbol-summary {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+  }
+  .qt-symbol-summary-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .qt-symbol-label {
+    font-size: 10px;
+    color: #8c8c8c;
+  }
+  .qt-symbol-name {
+    color: #262626;
+    font-size: 14px;
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .qt-market-tag {
+    flex-shrink: 0;
+    margin-right: 0;
+    border-radius: 999px;
+    font-size: 11px;
+  }
   .qt-price-display {
     display: flex;
+    flex-direction: column;
+    align-items: flex-end;
     justify-content: flex-end;
+    gap: 2px;
+    white-space: nowrap;
+    .qt-price-label {
+      font-size: 10px;
+      color: #8c8c8c;
+    }
     .qt-current-price {
       font-size: 16px;
       font-weight: 600;
@@ -1537,6 +1924,16 @@ export default {
   button { flex: 1; font-size: 12px; }
 }
 
+.qt-notional-summary {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  color: #389e0d;
+  background: rgba(82, 196, 26, 0.08);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .qt-leverage-row {
   display: flex;
   align-items: flex-start;
@@ -1548,44 +1945,43 @@ export default {
   min-width: 0;
   padding: 4px 6px 26px;
 
-  /deep/ .ant-slider {
+  ::v-deep .ant-slider {
     margin: 8px 6px 0;
   }
 
-  /deep/ .ant-slider-rail,
-  /deep/ .ant-slider-track,
-  /deep/ .ant-slider-step {
+  ::v-deep .ant-slider-rail,
+  ::v-deep .ant-slider-track,
+  ::v-deep .ant-slider-step {
     height: 4px;
   }
 
-  /deep/ .ant-slider-handle {
+  ::v-deep .ant-slider-handle {
     width: 14px;
     height: 14px;
     margin-top: -5px;
   }
 
-  /deep/ .ant-slider-mark {
+  ::v-deep .ant-slider-mark {
     top: 14px;
   }
 
-  /deep/ .ant-slider-mark-text {
+  ::v-deep .ant-slider-mark-text {
     font-size: 11px;
     color: #8c8c8c;
     white-space: nowrap;
     transform: translateX(-50%);
   }
 
-  /deep/ .ant-slider-mark-text-active {
-    color: #1890ff;
+  ::v-deep .ant-slider-mark-text-active {
+    color: var(--primary-color, #1890ff);
     font-weight: 600;
   }
 
-  /* 首尾刻度贴边时略向内收，防止裁切 */
-  /deep/ .ant-slider-mark:first-child .ant-slider-mark-text {
+  ::v-deep .ant-slider-mark:first-child .ant-slider-mark-text {
     transform: translateX(0);
   }
 
-  /deep/ .ant-slider-mark:last-child .ant-slider-mark-text {
+  ::v-deep .ant-slider-mark:last-child .ant-slider-mark-text {
     transform: translateX(-100%);
   }
 }
@@ -1651,7 +2047,7 @@ export default {
 .qt-margin-radio {
   width: 100%;
   display: flex;
-  /deep/ .ant-radio-button-wrapper {
+  ::v-deep .ant-radio-button-wrapper {
     flex: 1;
     text-align: center;
     padding: 0 4px;
@@ -1689,7 +2085,7 @@ export default {
   &:hover { color: #595959; }
   &.active {
     background: #fff;
-    color: #1890ff;
+    color: var(--primary-color, #1890ff);
     font-weight: 600;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
   }
@@ -1733,7 +2129,7 @@ export default {
 .qt-close-scope-radio {
   width: 100%;
   display: flex;
-  /deep/ .ant-radio-button-wrapper {
+  ::v-deep .ant-radio-button-wrapper {
     flex: 1;
     text-align: center;
     padding: 0 4px;
@@ -1778,7 +2174,10 @@ export default {
 
 .qt-submit-section {
   padding: 12px 20px;
+  display: flex;
+  gap: 10px;
   .qt-submit-btn {
+    flex: 1;
     height: 48px;
     font-size: 16px;
     font-weight: 700;
@@ -1797,6 +2196,11 @@ export default {
     &:hover { background: #ff4d4f !important; }
     &:active { background: #cf1322 !important; }
   }
+}
+
+.qt-stock-mode-card {
+  border-color: rgba(45, 140, 255, 0.18);
+  background: linear-gradient(135deg, rgba(45, 140, 255, 0.08), rgba(82, 196, 26, 0.06));
 }
 
 .qt-position-section {
@@ -1822,25 +2226,25 @@ export default {
 
 .qt-history-section {
   padding: 8px 20px 12px;
-  /deep/ .ant-collapse {
+  ::v-deep .ant-collapse {
     background: transparent;
     border: none;
   }
-  /deep/ .ant-collapse-item {
+  ::v-deep .ant-collapse-item {
     border: none;
   }
-  /deep/ .ant-collapse-header {
+  ::v-deep .ant-collapse-header {
     padding: 0 !important;
     cursor: pointer;
     &:hover {
       opacity: 0.8;
     }
   }
-  /deep/ .ant-collapse-content {
+  ::v-deep .ant-collapse-content {
     border: none;
     background: transparent;
   }
-  /deep/ .ant-collapse-content-box {
+  ::v-deep .ant-collapse-content-box {
     padding: 8px 0 0 0 !important;
   }
   .qt-section-header {
@@ -1931,7 +2335,7 @@ export default {
       background: linear-gradient(135deg, #262626 0%, #1c1c1c 100%);
       border-color: #363636;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-      /deep/ .ant-select-selection {
+      ::v-deep .ant-select-selection {
         border-color: #434343;
       }
     }
@@ -1959,13 +2363,29 @@ export default {
   }
   .qt-symbol-bar {
     background: linear-gradient(180deg, #262626 0%, #1f1f1f 100%);
+    .qt-symbol-summary {
+      background: rgba(20, 20, 20, 0.64);
+      border-color: #363636;
+    }
+    .qt-symbol-label,
+    .qt-price-label {
+      color: #8c8c8c;
+    }
+    .qt-symbol-name {
+      color: #f0f0f0;
+    }
+    .qt-market-tag {
+      background: #2a2a2a;
+      color: #d9d9d9;
+      border-color: #434343;
+    }
     .qt-current-price { color: #e0e0e0; }
-    /deep/ .ant-select-selection {
+    ::v-deep .ant-select-selection {
       background: #262626;
       border-color: #303030;
       color: #e0e0e0;
     }
-    /deep/ .ant-select-selection__placeholder {
+    ::v-deep .ant-select-selection__placeholder {
       color: #666;
     }
   }
@@ -1992,7 +2412,7 @@ export default {
     .qt-history-count {
       color: #888;
     }
-    /deep/ .ant-collapse {
+    ::v-deep .ant-collapse {
       background: transparent !important;
       color: #ccc;
       .ant-collapse-header {
@@ -2012,22 +2432,22 @@ export default {
     .qt-trade-symbol { color: #e0e0e0; }
     .qt-trade-amount { color: #ccc; }
   }
-  /deep/ .ant-collapse {
+  ::v-deep .ant-collapse {
     background: transparent !important;
     color: #ccc;
     .ant-collapse-header { color: #ccc !important; }
     .ant-collapse-content { background: transparent; color: #ccc; }
   }
-  /deep/ .ant-drawer-content {
+  ::v-deep .ant-drawer-content {
     background: #141414;
   }
-  /deep/ .ant-select-selection,
-  /deep/ .ant-input-number {
+  ::v-deep .ant-select-selection,
+  ::v-deep .ant-input-number {
     background: #262626;
     border-color: #303030;
     color: #e0e0e0;
   }
-  /deep/ .ant-radio-group .ant-radio-button-wrapper {
+  ::v-deep .ant-radio-group .ant-radio-button-wrapper {
     background: #262626;
     border-color: #303030;
     color: #ccc;
@@ -2037,12 +2457,12 @@ export default {
       color: #fff;
     }
   }
-  /deep/ .ant-slider-rail { background: #303030; }
-  /deep/ .ant-slider-track { background: #737373; }
-  .qt-leverage-slider-wrap /deep/ .ant-slider-mark-text {
+  ::v-deep .ant-slider-rail { background: #303030; }
+  ::v-deep .ant-slider-track { background: #737373; }
+  .qt-leverage-slider-wrap ::v-deep .ant-slider-mark-text {
     color: #8c8c8c;
   }
-  .qt-leverage-slider-wrap /deep/ .ant-slider-mark-text-active {
+  .qt-leverage-slider-wrap ::v-deep .ant-slider-mark-text-active {
     color: #58a6ff;
   }
   .qt-balance {

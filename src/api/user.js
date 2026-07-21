@@ -138,6 +138,37 @@ export function changePassword (data) {
   })
 }
 
+export function getMfaStatus () {
+  return request({
+    url: '/api/users/mfa/status',
+    method: 'get'
+  })
+}
+
+export function startMfaSetup () {
+  return request({
+    url: '/api/users/mfa/setup/start',
+    method: 'post',
+    data: {}
+  })
+}
+
+export function confirmMfaSetup (data) {
+  return request({
+    url: '/api/users/mfa/setup/confirm',
+    method: 'post',
+    data
+  })
+}
+
+export function disableMfa (data) {
+  return request({
+    url: '/api/users/mfa/disable',
+    method: 'post',
+    data
+  })
+}
+
 /**
  * Get current user's notification settings
  */
@@ -270,7 +301,7 @@ export function getUserCreditsLog (params) {
 
 /**
  * Get system-wide strategy overview (admin only)
- * @param {Object} params - { page, page_size, status, execution_mode, search, sort_by, sort_order }
+ * @param {Object} params - { page, page_size, status, execution_mode, strategy_class, search, sort_by, sort_order }
  */
 export function getSystemStrategies (params) {
   return request({
@@ -291,6 +322,18 @@ export function adminToggleStrategy (strategyId, action) {
     method: 'post',
     params: { id: strategyId },
     data: action ? { action } : {}
+  })
+}
+
+/**
+ * Admin: delete any strategy from the system overview.
+ * @param {Number} strategyId
+ */
+export function adminDeleteStrategy (strategyId) {
+  return request({
+    url: '/api/users/system-strategies/delete',
+    method: 'delete',
+    params: { id: strategyId }
   })
 }
 

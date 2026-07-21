@@ -4,16 +4,45 @@ export const CRYPTO_EXCHANGE_DISPLAY_NAMES = {
   okx: 'OKX',
   bitget: 'Bitget',
   bybit: 'Bybit',
-  coinbaseexchange: 'Coinbase',
-  kraken: 'Kraken',
-  kucoin: 'KuCoin',
   gate: 'Gate.io',
-  bitfinex: 'Bitfinex',
-  deepcoin: 'Deepcoin',
   htx: 'HTX',
   alpaca: 'Alpaca',
-  ibkr: 'IBKR',
-  mt5: 'MetaTrader 5'
+  ibkr: 'IBKR'
+}
+
+export const CRYPTO_EXCHANGE_IDS = new Set([
+  'binance',
+  'okx',
+  'bitget',
+  'bybit',
+  'gate',
+  'htx'
+])
+
+export const QUICK_TRADE_EXCHANGE_IDS = new Set([
+  'binance',
+  'okx',
+  'bitget',
+  'bybit',
+  'gate',
+  'htx'
+])
+
+export function isCryptoExchangeCredential (cred) {
+  return CRYPTO_EXCHANGE_IDS.has(String(cred?.exchange_id || '').trim().toLowerCase())
+}
+
+export function filterCryptoExchangeCredentials (credentials, exchangeId) {
+  const selectedExchangeId = String(exchangeId || '').trim().toLowerCase()
+  return (Array.isArray(credentials) ? credentials : []).filter(cred => {
+    const credentialExchangeId = String(cred?.exchange_id || '').trim().toLowerCase()
+    return CRYPTO_EXCHANGE_IDS.has(credentialExchangeId) &&
+      (!selectedExchangeId || credentialExchangeId === selectedExchangeId)
+  })
+}
+
+export function isQuickTradeExchangeCredential (cred) {
+  return QUICK_TRADE_EXCHANGE_IDS.has(String(cred?.exchange_id || '').trim().toLowerCase())
 }
 
 export function getExchangeDisplayName (exchangeId) {

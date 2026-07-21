@@ -216,7 +216,7 @@
         </div>
         <div class="reveal-row">
           <span class="reveal-label">{{ $t('agentTokens.token') || 'Token' }}:</span>
-          <a-input :value="revealed.token" readOnly class="reveal-token-input" />
+          <a-input :value="revealed.token" :read-only="true" class="reveal-token-input" />
           <a-button type="primary" @click="copyToken(revealed.token)" style="margin-left: 8px">
             <a-icon type="copy" /> {{ $t('agentTokens.copy') || 'Copy' }}
           </a-button>
@@ -469,7 +469,7 @@ export default {
       }
     },
     openQuickstart () {
-      window.open('https://github.com/brokermr810/QuantDinger/blob/main/docs/agent/AGENT_QUICKSTART.md', '_blank')
+      window.open('https://github.com/OpenByteInc/QuantDinger/blob/main/docs/agent/AGENT_QUICKSTART.md', '_blank')
     }
   },
   watch: {
@@ -487,21 +487,29 @@ export default {
   padding: 16px;
 
   .page-header {
-    margin-bottom: 16px;
+    margin-bottom: 24px;
+    max-width: 720px;
 
     .page-title {
       display: flex;
       align-items: center;
-      gap: 8px;
-      margin: 0;
-      font-size: 22px;
-      color: rgba(0, 0, 0, 0.85);
+      gap: 12px;
+      margin: 0 0 8px 0;
+      font-size: 24px;
+      font-weight: 700;
+      color: #1e3a5f;
+
+      .anticon {
+        font-size: 28px;
+        color: var(--primary-color, #1890ff);
+      }
     }
 
     .page-desc {
-      margin-top: 6px;
-      color: rgba(0, 0, 0, 0.55);
-      max-width: 920px;
+      margin: 0;
+      color: #64748b;
+      font-size: 14px;
+      line-height: 1.6;
     }
   }
 
@@ -524,21 +532,32 @@ export default {
     }
   }
 
+  .manage-tabs {
+    ::v-deep .ant-tabs-ink-bar {
+      background-color: var(--primary-color, #1890ff);
+    }
+
+    ::v-deep .ant-tabs-tab-active,
+    ::v-deep .ant-tabs-tab:hover {
+      color: var(--primary-color, #1890ff);
+    }
+  }
+
   .agent-table-card {
     margin-top: 8px;
   }
 
   /* Revoked / expired rows — readable on light theme */
-  /deep/ .ant-table-tbody > tr.token-row-revoked > td {
+  ::v-deep .ant-table-tbody > tr.token-row-revoked > td {
     background: #fff2f0 !important;
   }
-  /deep/ .ant-table-tbody > tr.token-row-revoked:hover:not(.ant-table-expanded-row) > td {
+  ::v-deep .ant-table-tbody > tr.token-row-revoked:hover:not(.ant-table-expanded-row) > td {
     background: #ffe3e0 !important;
   }
-  /deep/ .ant-table-tbody > tr.token-row-expired > td {
+  ::v-deep .ant-table-tbody > tr.token-row-expired > td {
     background: #fafafa !important;
   }
-  /deep/ .ant-table-tbody > tr.token-row-expired:hover:not(.ant-table-expanded-row) > td {
+  ::v-deep .ant-table-tbody > tr.token-row-expired:hover:not(.ant-table-expanded-row) > td {
     background: #f0f0f0 !important;
   }
 
@@ -569,20 +588,20 @@ export default {
 
     .text-muted { color: rgba(255, 255, 255, 0.45); }
 
-    /deep/ .agent-table-card,
-    /deep/ .ant-card {
+    ::v-deep .agent-table-card,
+    ::v-deep .ant-card {
       background: #1c1c1c;
       border-color: #303030;
 
       .ant-card-body { background: #1c1c1c; }
     }
 
-    /deep/ .ant-tabs-bar { border-bottom-color: #303030; }
-    /deep/ .ant-tabs-tab { color: rgba(255, 255, 255, 0.65); }
-    /deep/ .ant-tabs-tab-active { color: #1890ff; }
-    /deep/ .ant-tabs-ink-bar { background-color: #1890ff; }
+    ::v-deep .ant-tabs-bar { border-bottom-color: #303030; }
+    ::v-deep .ant-tabs-tab { color: rgba(255, 255, 255, 0.65); }
+    ::v-deep .ant-tabs-tab-active { color: var(--primary-color, #1890ff); }
+    ::v-deep .ant-tabs-ink-bar { background-color: var(--primary-color, #1890ff); }
 
-    /deep/ .ant-table {
+    ::v-deep .ant-table {
       color: rgba(255, 255, 255, 0.85);
       background: transparent;
 
@@ -617,22 +636,22 @@ export default {
       }
     }
 
-    /deep/ .ant-pagination-item,
-    /deep/ .ant-pagination-prev .ant-pagination-item-link,
-    /deep/ .ant-pagination-next .ant-pagination-item-link {
+    ::v-deep .ant-pagination-item,
+    ::v-deep .ant-pagination-prev .ant-pagination-item-link,
+    ::v-deep .ant-pagination-next .ant-pagination-item-link {
       background: #1c1c1c;
       border-color: #303030;
       a, .anticon { color: rgba(255, 255, 255, 0.65); }
     }
-    /deep/ .ant-pagination-item-active {
-      border-color: #1890ff;
-      a { color: #1890ff; }
+    ::v-deep .ant-pagination-item-active {
+      border-color: var(--primary-color, #1890ff);
+      a { color: var(--primary-color, #1890ff); }
     }
-    /deep/ .ant-pagination-disabled .ant-pagination-item-link {
+    ::v-deep .ant-pagination-disabled .ant-pagination-item-link {
       color: rgba(255, 255, 255, 0.25);
     }
 
-    /deep/ .ant-input-number {
+    ::v-deep .ant-input-number {
       background: #141414;
       border-color: #303030;
       color: rgba(255, 255, 255, 0.85);

@@ -1,8 +1,5 @@
 import request from '@/utils/request'
 
-/**
- * 获取配置项定义
- */
 export function getSettingsSchema () {
   return request({
     url: '/api/settings/schema',
@@ -10,9 +7,6 @@ export function getSettingsSchema () {
   })
 }
 
-/**
- * 获取当前配置值
- */
 export function getSettingsValues () {
   return request({
     url: '/api/settings/values',
@@ -20,10 +14,13 @@ export function getSettingsValues () {
   })
 }
 
-/**
- * 保存配置
- * @param {Object} data - 配置数据
- */
+export function getPublicSettingsConfig () {
+  return request({
+    url: '/api/settings/public-config',
+    method: 'get'
+  })
+}
+
 export function saveSettings (data) {
   return request({
     url: '/api/settings/save',
@@ -32,11 +29,6 @@ export function saveSettings (data) {
   })
 }
 
-/**
- * 测试API连接
- * @param {string} service - 服务名称 (openrouter, finnhub, etc.)
- * @param {Object} params - 额外参数
- */
 export function testConnection (service, params = {}) {
   return request({
     url: '/api/settings/test-connection',
@@ -45,13 +37,34 @@ export function testConnection (service, params = {}) {
   })
 }
 
+export function getOpenRouterBalance () {
+  return request({
+    url: '/api/settings/openrouter-balance',
+    method: 'get'
+  })
+}
+
 /**
- * 获取当前 Auth Center 用户的 ai-api 运行时状态。
- * 后端只返回脱敏后的模型、账户与看板信息，不返回 runtime key。
+ * Fetch the current Auth Center user's server-side ai-api runtime status.
+ * Runtime credentials are intentionally never returned to the browser.
  */
 export function getAiRuntimeStatus () {
   return request({
     url: '/api/ai/runtime',
     method: 'get'
+  })
+}
+
+export function getMarketCatalogOverview () {
+  return request({
+    url: '/api/settings/market-catalog',
+    method: 'get'
+  })
+}
+
+export function syncMarketCatalog () {
+  return request({
+    url: '/api/settings/market-catalog/sync',
+    method: 'post'
   })
 }

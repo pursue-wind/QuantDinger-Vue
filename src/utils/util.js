@@ -10,9 +10,6 @@ export function welcome () {
   return arr[index]
 }
 
-/**
- * 触发 window.resize
- */
 export function triggerWindowResizeEvent () {
   const event = document.createEvent('HTMLEvents')
   event.initEvent('resize', true, true)
@@ -86,7 +83,7 @@ export function scorePassword (pass) {
   }
 
   let variationCount = 0
-  for (var check in variations) {
+  for (const check in variations) {
       variationCount += (variations[check] === true) ? 1 : 0
   }
   score += (variationCount - 1) * 10

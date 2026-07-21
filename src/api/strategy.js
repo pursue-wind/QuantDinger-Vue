@@ -1,46 +1,47 @@
-import request from '@/utils/request'
+import request, { AI_GENERATE_TIMEOUT } from '@/utils/request'
 
 const api = {
   // Local Python backend
   strategies: '/api/strategies',
-  strategyDetail: '/api/strategies/detail',
-  createStrategy: '/api/strategies/create',
-  batchCreateStrategies: '/api/strategies/batch-create',
-  updateStrategy: '/api/strategies/update',
-  stopStrategy: '/api/strategies/stop',
-  startStrategy: '/api/strategies/start',
-  deleteStrategy: '/api/strategies/delete',
-  batchStartStrategies: '/api/strategies/batch-start',
-  batchStopStrategies: '/api/strategies/batch-stop',
-  batchDeleteStrategies: '/api/strategies/batch-delete',
-  testConnection: '/api/strategies/test-connection',
+  testConnection: '/api/strategies/exchange/test',
   trades: '/api/strategies/trades',
   positions: '/api/strategies/positions',
   accountPositions: '/api/account/positions',
   accountSnapshot: '/api/account/snapshot',
   equityCurve: '/api/strategies/equityCurve',
-  dryRunDeviation: '/api/strategies/dry-run-deviation',
   notifications: '/api/strategies/notifications',
   unreadNotificationCount: '/api/strategies/notifications/unread-count',
-  verifyCode: '/api/strategies/verify-code',
-  aiGenerate: '/api/strategies/ai-generate',
-  performance: '/api/strategies/performance',
+  verifyCode: '/api/strategies/verify',
+  aiGenerate: '/api/strategies/generate',
+  scriptTemplates: '/api/strategies/script-templates',
   reviewReport: '/api/strategies/review-report',
   reviewReportHistory: '/api/strategies/review-report/history',
   logs: '/api/strategies/logs',
   gridRestingOrders: '/api/strategies/grid-resting-orders',
-  backtest: '/api/strategies/backtest',
-  backtestHistory: '/api/strategies/backtest/history',
-  backtestGet: '/api/strategies/backtest/get',
-  publishTemplate: '/api/strategies/publish-template',
-  publishBotPreset: '/api/strategies/publish-bot-preset'
+  executorTemplates: '/api/strategies/executors/templates',
+  executorPreview: '/api/strategies/executors/preview',
+  executorGenerate: '/api/strategies/executors/generate',
+  executorCreate: '/api/strategies/executors/create',
+  strategyAssets: '/api/strategy-assets',
+  strategyBacktestRun: '/api/backtest/run',
+  strategyFactorResearch: '/api/backtest/factor-research',
+  strategyFactorResearchHistory: '/api/backtest/factor-research/history',
+  strategyFactorResearchGet: '/api/backtest/factor-research/get',
+  strategyBacktestTune: '/api/backtest/tune',
+  strategyBacktestHistory: '/api/backtest/history',
+  strategyBacktestGet: '/api/backtest/get',
+  scriptSources: '/api/strategies/script-sources',
+  scriptSourceDetail: '/api/strategies/script-sources/detail',
+  createScriptSource: '/api/strategies/script-sources/create',
+  updateScriptSource: '/api/strategies/script-sources/update',
+  deleteScriptSource: '/api/strategies/script-sources/delete',
+  publishScriptSource: '/api/strategies/script-sources/publish',
+  scriptSourceVersions: '/api/strategies/script-sources/versions',
+  restoreScriptSourceVersion: '/api/strategies/script-sources/versions/restore',
+  compileScriptSource: '/api/strategies/script-sources/compile',
+  indicators: '/api/indicator/getIndicators'
 }
 
-/**
- * 获取策略列表
- * @param {Object} params - 查询参数
- * @param {number} params.user_id - 用户ID（可选）
- */
 export function getStrategyList (params = {}) {
   return request({
     url: api.strategies,
@@ -49,162 +50,59 @@ export function getStrategyList (params = {}) {
   })
 }
 
-/**
- * 获取策略详情
- * @param {number} id - 策略ID
- */
 export function getStrategyDetail (id) {
   return request({
-    url: api.strategyDetail,
-    method: 'get',
-    params: { id }
+    url: `${api.strategies}/${id}`,
+    method: 'get'
   })
 }
 
-/**
- * 创建策略
- * @param {Object} data - 策略数据
- * @param {number} data.user_id - 用户ID
- * @param {string} data.strategy_name - 策略名称
- * @param {string} data.strategy_type - 策略类型
- * @param {Object} data.llm_model_config - LLM模型配置
- * @param {Object} data.exchange_config - 交易所配置
- * @param {Object} data.trading_config - 交易配置
- */
 export function createStrategy (data) {
   return request({
-    url: api.createStrategy,
+    url: api.strategies,
     method: 'post',
     data
   })
 }
 
-/**
- * 批量创建策略（多币种）
- * @param {Object} data - 策略数据
- * @param {string} data.strategy_name - 策略基础名称
- * @param {Array} data.symbols - 币种数组，如 ["Crypto:BTC/USDT", "Crypto:ETH/USDT"]
- */
-export function batchCreateStrategies (data) {
-  return request({
-    url: api.batchCreateStrategies,
-    method: 'post',
-    data
-  })
-}
-
-/**
- * 更新策略
- * @param {number} id - 策略ID
- * @param {Object} data - 策略数据
- * @param {string} data.strategy_name - 策略名称（可选）
- * @param {Object} data.indicator_config - 技术指标配置（可选）
- * @param {Object} data.exchange_config - 交易所配置（可选）
- * @param {Object} data.trading_config - 交易配置（可选）
- */
 export function updateStrategy (id, data) {
   return request({
-    url: api.updateStrategy,
+    url: `${api.strategies}/${id}`,
     method: 'put',
-    params: { id },
     data
   })
 }
 
-/**
- * 停止策略
- * @param {number} id - 策略ID
- */
-export function stopStrategy (id) {
+export function stopStrategy (id, closePositions = false) {
   return request({
-    url: api.stopStrategy,
+    url: `${api.strategies}/${id}/stop`,
     method: 'post',
-    params: { id }
+    data: { close_positions: Boolean(closePositions) }
   })
 }
 
-/**
- * 启动策略
- * @param {number} id - 策略ID
- */
 export function startStrategy (id) {
   return request({
-    url: api.startStrategy,
-    method: 'post',
-    params: { id }
+    url: `${api.strategies}/${id}/start`,
+    method: 'post'
   })
 }
 
-/**
- * 删除策略
- * @param {number} id - 策略ID
- */
 export function deleteStrategy (id) {
   return request({
-    url: api.deleteStrategy,
-    method: 'delete',
-    params: { id }
+    url: `${api.strategies}/${id}`,
+    method: 'delete'
   })
 }
 
-/**
- * 批量启动策略
- * @param {Object} data
- * @param {Array} data.strategy_ids - 策略ID数组
- * @param {string} data.strategy_group_id - 策略组ID（可选，与strategy_ids二选一）
- */
-export function batchStartStrategies (data) {
-  return request({
-    url: api.batchStartStrategies,
-    method: 'post',
-    data
-  })
-}
-
-/**
- * 批量停止策略
- * @param {Object} data
- * @param {Array} data.strategy_ids - 策略ID数组
- * @param {string} data.strategy_group_id - 策略组ID（可选，与strategy_ids二选一）
- */
-export function batchStopStrategies (data) {
-  return request({
-    url: api.batchStopStrategies,
-    method: 'post',
-    data
-  })
-}
-
-/**
- * 批量删除策略
- * @param {Object} data
- * @param {Array} data.strategy_ids - 策略ID数组
- * @param {string} data.strategy_group_id - 策略组ID（可选，与strategy_ids二选一）
- */
-export function batchDeleteStrategies (data) {
-  return request({
-    url: api.batchDeleteStrategies,
-    method: 'delete',
-    data
-  })
-}
-
-/**
- * 测试交易所连接
- * @param {Object} exchangeConfig - 交易所配置
- */
 export function testExchangeConnection (exchangeConfig) {
   return request({
     url: api.testConnection,
     method: 'post',
-    data: { exchange_config: exchangeConfig }
+    data: exchangeConfig
   })
 }
 
-/**
- * 获取策略交易记录
- * @param {number} id - 策略ID
- */
 export function getStrategyTrades (id, lang) {
   const params = { id }
   if (lang) params.lang = lang
@@ -215,10 +113,6 @@ export function getStrategyTrades (id, lang) {
   })
 }
 
-/**
- * 获取策略持仓记录
- * @param {number} id - 策略ID
- */
 export function getStrategyPositions (id) {
   return request({
     url: api.positions,
@@ -227,12 +121,6 @@ export function getStrategyPositions (id) {
   })
 }
 
-/**
- * L1 account position mirror (exchange truth per credential).
- * @param {Object} params
- * @param {number} [params.credential_id] - filter by saved credential
- * @param {string} [params.market_type] - swap | spot
- */
 export function getAccountPositions (params = {}) {
   return request({
     url: api.accountPositions,
@@ -241,11 +129,6 @@ export function getAccountPositions (params = {}) {
   })
 }
 
-/**
- * Live account snapshot: swap/spot positions + open orders.
- * @param {Object} params
- * @param {number} params.credential_id
- */
 export function getAccountSnapshot (params = {}) {
   return request({
     url: api.accountSnapshot,
@@ -254,13 +137,6 @@ export function getAccountSnapshot (params = {}) {
   })
 }
 
-/**
- * 获取网格 resting 限价单（Live 预挂）
- * @param {number} id - 策略ID
- * @param {Object} [opts]
- * @param {string} [opts.status='open'] - open | all | filled | cancelled ...
- * @param {number} [opts.limit=200]
- */
 export function getGridRestingOrders (id, opts = {}) {
   const params = { id }
   if (opts.status) params.status = opts.status
@@ -273,10 +149,37 @@ export function getGridRestingOrders (id, opts = {}) {
   })
 }
 
-/**
- * 获取策略净值曲线
- * @param {number} id - 策略ID
- */
+export function getExecutorTemplates () {
+  return request({
+    url: api.executorTemplates,
+    method: 'get'
+  })
+}
+
+export function previewExecutorStrategy (data) {
+  return request({
+    url: api.executorPreview,
+    method: 'post',
+    data
+  })
+}
+
+export function generateExecutorStrategy (data) {
+  return request({
+    url: api.executorGenerate,
+    method: 'post',
+    data
+  })
+}
+
+export function createExecutorStrategy (data) {
+  return request({
+    url: api.executorCreate,
+    method: 'post',
+    data
+  })
+}
+
 export function getStrategyEquityCurve (id) {
   return request({
     url: api.equityCurve,
@@ -285,26 +188,6 @@ export function getStrategyEquityCurve (id) {
   })
 }
 
-/**
- * Live vs backtest deviation report for a strategy.
- * @param {number} id - strategy id
- * @param {number} [limit=200] - max trades to analyse
- */
-export function getStrategyDryRunDeviation (id, limit = 200) {
-  return request({
-    url: api.dryRunDeviation,
-    method: 'get',
-    params: { id, limit }
-  })
-}
-
-/**
- * Strategy signal notifications (browser channel persistence).
- * @param {Object} params
- * @param {number} params.id - strategy id (optional)
- * @param {number} params.limit - max items (optional)
- * @param {number} params.since_id - return items with id > since_id (optional)
- */
 export function getStrategyNotifications (params = {}) {
   return request({
     url: api.notifications,
@@ -313,9 +196,6 @@ export function getStrategyNotifications (params = {}) {
   })
 }
 
-/**
- * Unread notification count for header badge.
- */
 export function getUnreadNotificationCount () {
   return request({
     url: api.unreadNotificationCount,
@@ -323,9 +203,6 @@ export function getUnreadNotificationCount () {
   })
 }
 
-/**
- * Verify strategy script code
- */
 export function verifyStrategyCode (data) {
   return request({
     url: api.verifyCode,
@@ -334,31 +211,31 @@ export function verifyStrategyCode (data) {
   })
 }
 
-/**
- * AI generate strategy code
- */
 export function aiGenerateStrategy (data) {
   return request({
     url: api.aiGenerate,
     method: 'post',
-    data
+    data,
+    timeout: AI_GENERATE_TIMEOUT
   })
 }
 
-/**
- * Get strategy performance metrics
- */
-export function getStrategyPerformance (id) {
+export function getScriptTemplateList (params = {}) {
   return request({
-    url: api.performance,
+    url: api.scriptTemplates,
     method: 'get',
-    params: { id }
+    params
   })
 }
 
-/**
- * Build an AI-assisted strategy review report from factual trades.
- */
+export function getIndicatorListForStrategy (params = {}) {
+  return request({
+    url: api.indicators,
+    method: 'get',
+    params
+  })
+}
+
 export function getStrategyReviewReport (id, data = {}) {
   return request({
     url: api.reviewReport,
@@ -368,9 +245,6 @@ export function getStrategyReviewReport (id, data = {}) {
   })
 }
 
-/**
- * List or load saved AI strategy review reports.
- */
 export function getStrategyReviewReportHistory (id, params = {}) {
   return request({
     url: api.reviewReportHistory,
@@ -379,9 +253,6 @@ export function getStrategyReviewReportHistory (id, params = {}) {
   })
 }
 
-/**
- * Get strategy running logs
- */
 export function getStrategyLogs (id, params = {}) {
   return request({
     url: api.logs,
@@ -390,12 +261,57 @@ export function getStrategyLogs (id, params = {}) {
   })
 }
 
+export function getStrategyAssetList (params = {}) {
+  return request({
+    url: api.strategyAssets,
+    method: 'get',
+    params
+  })
+}
+
 export function runStrategyBacktest (data) {
   const payload = { ...(data || {}) }
   const timeout = payload.timeout
   delete payload.timeout
   return request({
-    url: api.backtest,
+    url: api.strategyBacktestRun,
+    method: 'post',
+    data: payload,
+    timeout
+  })
+}
+
+export function runStrategyFactorResearch (data) {
+  return request({
+    url: api.strategyFactorResearch,
+    method: 'post',
+    data,
+    timeout: data && data.timeout
+  })
+}
+
+export function getStrategyFactorResearchHistory (params = {}) {
+  return request({
+    url: api.strategyFactorResearchHistory,
+    method: 'get',
+    params
+  })
+}
+
+export function getStrategyFactorResearchRun (runId) {
+  return request({
+    url: api.strategyFactorResearchGet,
+    method: 'get',
+    params: { runId }
+  })
+}
+
+export function tuneStrategyBacktest (data) {
+  const payload = { ...(data || {}) }
+  const timeout = payload.timeout
+  delete payload.timeout
+  return request({
+    url: api.strategyBacktestTune,
     method: 'post',
     data: payload,
     timeout
@@ -404,7 +320,7 @@ export function runStrategyBacktest (data) {
 
 export function getStrategyBacktestHistory (params = {}) {
   return request({
-    url: api.backtestHistory,
+    url: api.strategyBacktestHistory,
     method: 'get',
     params
   })
@@ -412,23 +328,87 @@ export function getStrategyBacktestHistory (params = {}) {
 
 export function getStrategyBacktestRun (runId) {
   return request({
-    url: api.backtestGet,
+    url: api.strategyBacktestGet,
     method: 'get',
     params: { runId }
   })
 }
 
-export function publishStrategyTemplate (data) {
+export function getScriptSourceList (params = {}) {
   return request({
-    url: api.publishTemplate,
+    url: api.scriptSources,
+    method: 'get',
+    params
+  })
+}
+
+export function getScriptSourceDetail (id) {
+  return request({
+    url: api.scriptSourceDetail,
+    method: 'get',
+    params: { id }
+  })
+}
+
+export function createScriptSource (data) {
+  return request({
+    url: api.createScriptSource,
     method: 'post',
     data
   })
 }
 
-export function publishBotPreset (data) {
+export function updateScriptSource (id, data) {
   return request({
-    url: api.publishBotPreset,
+    url: api.updateScriptSource,
+    method: 'put',
+    params: { id },
+    data
+  })
+}
+
+export function deleteScriptSource (id) {
+  return request({
+    url: api.deleteScriptSource,
+    method: 'delete',
+    params: { id }
+  })
+}
+
+export function publishScriptSource (data) {
+  return request({
+    url: api.publishScriptSource,
+    method: 'post',
+    data
+  })
+}
+
+export function getScriptSourceVersions (sourceId) {
+  return request({
+    url: api.scriptSourceVersions,
+    method: 'get',
+    params: { sourceId }
+  })
+}
+
+export function getScriptSourceVersion (versionId) {
+  return request({
+    url: `${api.scriptSourceVersions}/${versionId}`,
+    method: 'get'
+  })
+}
+
+export function restoreScriptSourceVersion (versionId) {
+  return request({
+    url: api.restoreScriptSourceVersion,
+    method: 'post',
+    data: { versionId }
+  })
+}
+
+export function compileScriptSource (data) {
+  return request({
+    url: api.compileScriptSource,
     method: 'post',
     data
   })
